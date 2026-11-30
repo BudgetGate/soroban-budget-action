@@ -32,6 +32,10 @@ jobs:
           key: contracts-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - uses: stellar/stellar-cli@c0f4d0da891bbf214c08b8c5035ae6db80e9a3bd # v28.1.0
+        with:
+          # The action installs the CLI version named by its ref, which is a SHA here. Keep this
+          # equal to the version in the comment above when Dependabot moves the pin.
+          version: 28.1.0
 
       - name: Deploy this commit's contracts and write the fixture
         run: budget/build-fixture.sh
