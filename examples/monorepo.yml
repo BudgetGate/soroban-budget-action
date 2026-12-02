@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run Budget Gate
-        uses: BudgetGate/soroban-budget-action@v0.2.2
+        uses: BudgetGate/soroban-budget-action@v0.2.3
         with:
           fixture-path: 'contracts/fixtures/budget.json'
-          binary-version: '0.2.5'
+          binary-version: '0.2.6'
