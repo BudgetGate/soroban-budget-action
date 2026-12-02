@@ -51,3 +51,10 @@ jobs:
         with:
           fixture-path: budget/fixture.json
           binary-version: '0.2.5'
+          # To also submit each measured call and fail when one fails on the network (a call that
+          # simulates but fails when it runs), set execute: true; it needs a core release after
+          # v0.2.5. Core signs with the run's key: the throwaway key build-fixture.sh passes on, or
+          # your secret on pushes.
+          # execute: true
+        # env:
+        #   BUDGET_GATE_SECRET_KEY: ${{ github.event_name == 'push' && secrets.BUDGET_GATE_SECRET_KEY || env.BUDGET_GATE_SECRET_KEY }}

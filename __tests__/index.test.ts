@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { run, verifyChecksum, coreAsset, COMMENT_MARKER, BASELINE_CACHE_PATH, BASELINE_CACHE_PREFIX, BASE_BASELINE_PATH, HISTORY_FILE, HISTORY_LIMIT } from '../src/index';
+import { run, verifyChecksum, coreAsset, COMMENT_MARKER, BASELINE_CACHE_PATH, BASELINE_CACHE_PREFIX, BASE_BASELINE_PATH, HISTORY_FILE, HISTORY_LIMIT, parseExecute } from '../src/index';
 
 jest.mock('@actions/cache');
 jest.mock('@actions/core');
@@ -143,7 +143,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('does not treat report text as a regression when core exits 0', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
 
     mockExec.mockImplementation(async (cmd, args, options) => {
       if (options && options.listeners && options.listeners.stdout) {
@@ -159,7 +159,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('reports a regression when core exits 1 and comments on the PR', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
 
     mockExec.mockImplementation(async (cmd, args, options) => {
       if (options && options.listeners && options.listeners.stdout) {
@@ -178,7 +178,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('fails with a failed-run comment, not a regression, when core cannot compare', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
 
     // Core exits 2 on usage and runtime errors, with the reason on stderr and nothing on stdout.
     mockExec.mockImplementation(async (cmd, args, options) => {
@@ -207,7 +207,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('treats any other exit code as a failure, not a regression', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockExec.mockResolvedValue(127);
 
     await run();
@@ -220,7 +220,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('creates the report comment with the hidden marker when the PR has none', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockPaginate.mockResolvedValue([{ id: 7, body: 'Looks good to me' }]);
     mockExec.mockResolvedValue(0);
 
@@ -237,7 +237,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('updates the existing report comment instead of posting a new one', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockPaginate.mockResolvedValue([
       { id: 7, body: 'Looks good to me' },
       { id: 42, user: BOT, body: `${COMMENT_MARKER}
@@ -264,7 +264,7 @@ old report` },
   });
 
   it('does not update a marker comment that someone else wrote', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockPaginate.mockResolvedValue([{ id: 9, user: { login: 'mallory', type: 'User' }, body: `${COMMENT_MARKER} not a report` }]);
     mockExec.mockResolvedValue(0);
 
@@ -275,7 +275,7 @@ old report` },
   });
 
   it('updates the comment of the user behind a personal token', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     const getAuthenticated = jest.fn().mockResolvedValue({ data: { login: 'maintainer' } });
     (github.getOctokit as jest.Mock).mockReturnValue({
       paginate: mockPaginate,
@@ -297,7 +297,7 @@ old report` },
     ['passes', 0, false],
     ['still fails on a regression', 1, true],
   ])('only warns when the comment cannot be posted (fork PR) and %s', async (_label, exitCode, fails) => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockCreateComment.mockRejectedValue(Object.assign(new Error('Resource not accessible by integration'), { status: 403 }));
     mockExec.mockImplementation(async (cmd, args, options) => {
       options?.listeners?.stdout?.(Buffer.from('| f | CPUInstructions |'));
@@ -317,7 +317,7 @@ old report` },
   });
 
   it('writes the failed-run note, without core\'s stderr, to the job summary after a core error', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockExec.mockImplementation(async (cmd, args, options) => {
       options?.listeners?.stderr?.(Buffer.from('Error reading network caps from https://rpc.example/key-123'));
       return 2;
@@ -331,7 +331,7 @@ old report` },
   });
 
   it('writes the report to the job summary outside a pull request too', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     Object.defineProperty(github, 'context', {
       value: { payload: {}, repo: { owner: 'test-owner', repo: 'test-repo' } },
       writable: true,
@@ -347,7 +347,7 @@ old report` },
   });
 
   it('replaces an earlier report with the failed-run note when core fails', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockPaginate.mockResolvedValue([{ id: 42, user: BOT, body: `${COMMENT_MARKER}
 ![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Passing-success)
 old report` }]);
@@ -368,7 +368,7 @@ old report` }]);
   });
 
   it('still fails with core\'s error when the failed-run comment cannot be posted', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockPaginate.mockRejectedValue(new Error('Resource not accessible by integration'));
     mockExec.mockResolvedValue(2);
 
@@ -380,7 +380,7 @@ old report` }]);
   });
 
   it('does not comment after a core failure outside a pull request', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     Object.defineProperty(github, 'context', {
       value: { payload: {}, repo: { owner: 'test-owner', repo: 'test-repo' }, serverUrl: 'https://github.com', runId: 987 },
       writable: true,
@@ -395,7 +395,7 @@ old report` }]);
   });
 
   it('skips comment creation when not in a PR context', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     
     // Remove PR context
     Object.defineProperty(github, 'context', {
@@ -416,7 +416,7 @@ old report` }]);
 
   it('catches and reports thrown errors', async () => {
     const errorMsg = 'Failed to execute binary';
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockExec.mockRejectedValue(new Error(errorMsg));
 
     await run();
@@ -425,7 +425,7 @@ old report` }]);
   });
 
   it('fails when something other than an Error is thrown', async () => {
-    mockGetInput.mockReturnValue('default');
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : 'default'));
     mockExec.mockRejectedValue('spawn budget-core ENOENT');
 
     await run();
@@ -554,6 +554,94 @@ old report` }]);
 
       expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining(`binary-version has no core binary for ${platform}/${arch}`));
       expect(mockDownloadTool).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('execute', () => {
+    const inputs = (overrides: Record<string, string> = {}) => (name: string) =>
+      ({ 'github-token': 'fake-token', 'baseline-path': 'base.json', 'fixture-path': 'fixture.json', 'binary-path': './budget-core', execute: 'true', ...overrides } as Record<string, string>)[name] ?? '';
+    const coreCalls = () => mockExec.mock.calls.filter(([cmd]) => cmd === './budget-core');
+
+    beforeEach(() => {
+      fs.writeFileSync('base.json', '{"schema_version":"2.0","functions":[]}');
+    });
+
+    it('passes --execute to core after the fixture arguments', async () => {
+      mockGetInput.mockImplementation(inputs());
+      mockExec.mockResolvedValue(0);
+
+      await run();
+
+      expect(mockExec).toHaveBeenCalledWith(
+        './budget-core',
+        ['--baseline', 'base.json', '--fixture', 'fixture.json', '--output-json', 'new.json', '--commit-sha', 'headsha', '--execute'],
+        expect.any(Object)
+      );
+      expect(mockSetFailed).not.toHaveBeenCalled();
+    });
+
+    it.each(['false', '', 'FALSE'])('does not pass --execute when execute is %j', async (value) => {
+      mockGetInput.mockImplementation(inputs({ execute: value }));
+      mockExec.mockResolvedValue(0);
+
+      await run();
+
+      expect(coreCalls()[0][1]).not.toContain('--execute');
+    });
+
+    it('fails without running core when execute is set without fixture-path', async () => {
+      mockGetInput.mockImplementation(inputs({ 'fixture-path': '', 'new-path': 'new.json' }));
+
+      await run();
+
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('execute needs fixture-path'));
+      expect(coreCalls()).toHaveLength(0);
+    });
+
+    it('fails on a value that is not true or false, so a typo cannot turn the check off', async () => {
+      mockGetInput.mockImplementation(inputs({ execute: 'yes' }));
+
+      await run();
+
+      expect(mockSetFailed).toHaveBeenCalledWith('execute must be true or false, not "yes"');
+      expect(coreCalls()).toHaveLength(0);
+    });
+
+    it('names a failed check, not only a regression, when core exits 1', async () => {
+      mockGetInput.mockImplementation(inputs());
+      mockExec.mockImplementation(async (_cmd, _args, options) => {
+        options?.listeners?.stdout?.(Buffer.from('| transfer | ❌ FAILED: Trapped |'));
+        return 1;
+      });
+
+      await run();
+
+      const body = mockCreateComment.mock.calls[0][0].body;
+      expect(body).toContain('BudgetGate-Check%20Failed-red');
+      expect(body).toContain('| transfer | ❌ FAILED: Trapped |');
+      expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('or a call failed when executed'));
+    });
+
+    it('keeps the regression wording when execute is off', async () => {
+      mockGetInput.mockImplementation(inputs({ execute: 'false' }));
+      mockExec.mockResolvedValue(1);
+
+      await run();
+
+      expect(mockCreateComment.mock.calls[0][0].body).toContain('BudgetGate-Regression%20Detected-red');
+    });
+  });
+
+  describe('parseExecute', () => {
+    it.each([
+      ['true', true], ['TRUE', true], [' true ', true], ['false', false], ['', false],
+    ])('reads %j as %s', (value, want) => {
+      expect(parseExecute(value)).toBe(want);
+    });
+
+    it('rejects anything else', () => {
+      expect(() => parseExecute('1')).toThrow('execute must be true or false');
     });
   });
 
