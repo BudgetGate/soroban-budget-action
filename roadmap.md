@@ -64,6 +64,7 @@ Last updated: 2026-11-06
 - README badges, links and a Community section (#87).
 - A36 (2026-11-30; merged in #96 under the ID A34, which #94 had already used): the SHA pin from #94 made `stellar/stellar-cli` in `measure-contract-code.yml` try to download CLI version `v<sha>` (404), so the example failed for every new user. It now passes `version: 28.1.0`. Checked on a fork of OpenZeppelin/stellar-contracts: run 46499759563 failed without it, run 46500128411 installed the CLI, measured five functions and saved the baseline with it.
 - A37 (2026-11-30): `Audit` had failed on `main` since 2026-11-16 on `fast-xml-parser` 5.11.2 (GHSA-474x-hrwr-fgx4, low), bundled through `@actions/cache`. Lockfile and `dist/` now carry 5.12.1; `xml-naming` kept at 0.3.0 (0.3.1 was three days old). `npm audit --omit=dev` 0, signatures verified, 71 tests pass.
+- A38 (2026-12-02): `Audit`'s development-dependency step failed on advisories published 2026-12-01 for `cross-spawn` 7.0.6 (critical, Windows only), `glob` 14.0.4 and `minimatch` 11.0.5, all in Jest's chain and none in `dist/`. Lockfile now has 7.1.2, 14.0.6 and 11.0.8; override floors raised. `cross-spawn` 7.1.x was days old after two quiet years, so its tarball was diffed against 7.0.6 first (escaping fix only). Both audit steps 0, 71 tests pass, `dist/` unchanged.
 - Next up: no open defects. Planned work is in the 24 open issues; fork pull requests (#59) is the one named as a gap against the competitors in the workspace `LANDSCAPE.md`. A new release only when the maintainer asks.
 
 ## Blocked on core
