@@ -163,6 +163,14 @@ else
   retry stellar keys generate "$key" --network "$network" --fund --overwrite
 fi
 address="$(stellar keys address "$key")"
+# For the Action's `execute` input, core signs the measured calls with this run's key. A throwaway
+# key is passed to later steps of the job (masked in the log); a BUDGET_GATE_SECRET_KEY is not, so
+# a repository secret reaches only the steps the workflow gives it to.
+if [ -z "${BUDGET_GATE_SECRET_KEY:-}" ] && [ -n "${GITHUB_ENV:-}" ]; then
+  secret="$(stellar keys secret "$key")"
+  echo "::add-mask::$secret"
+  echo "BUDGET_GATE_SECRET_KEY=$secret" >> "$GITHUB_ENV"
+fi
 # ${ACCOUNTS[@]+...} expands to nothing for an empty list instead of failing under set -u.
 for account in ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; do
   if [ -n "${BUDGET_GATE_SECRET_KEY:-}" ]; then
