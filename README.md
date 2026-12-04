@@ -83,6 +83,8 @@ jobs:
 
 ## Development
 
+How a run works and why: [ARCHITECTURE.md](ARCHITECTURE.md). Changes per release: [CHANGELOG.md](CHANGELOG.md).
+
 See [CONTRIBUTING.md](CONTRIBUTING.md). In short, with Node.js 24:
 
 ```bash
