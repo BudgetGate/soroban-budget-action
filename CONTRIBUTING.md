@@ -9,6 +9,7 @@
    ```
 3. Check your environment:
    ```bash
+   npm run lint      # oxlint; warnings fail it, as in CI
    npm test          # Jest via ts-jest; no network, GitHub and core are mocked
    npm run build     # ncc bundles src/ into dist/index.js
    ```
@@ -40,3 +41,7 @@ CI rebuilds `dist/` and fails if any file in it is changed, added or missing com
 - Link the issue it resolves (`Closes #<n>`), and keep the change to that issue.
 - Say in the PR what you ran and what you saw.
 - If you change inputs, outputs or the PR comment, update `action.yml` and the README together, and open a matching PR in [BudgetGate/docs](https://github.com/BudgetGate/docs). Link the two.
+
+## Lint rules
+
+`.oxlintrc.json` turns two rules off for `__tests__/` only: `no-import-assign`, because the tests replace `@actions/core.summary` and `@actions/github.context` with `Object.defineProperty` to mock them, and `jest/no-conditional-expect`, because table-driven tests assert different outcomes per row. Both stay on for `src/`.
