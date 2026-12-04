@@ -5,6 +5,7 @@
   "main": "dist/index.js",
   "scripts": {
     "test": "jest",
+    "lint": "oxlint --deny-warnings",
     "build": "ncc build src/index.ts -o dist --license licenses.txt"
   },
   "repository": {
@@ -31,6 +32,7 @@
     "@vercel/ncc": "^0.45.0",
     "esbuild": "^0.28.2",
     "jest": "^30.4.2",
+    "oxlint": "^1.96.0",
     "ts-jest": "^29.4.12",
     "typescript": "^5.9.3"
   },
