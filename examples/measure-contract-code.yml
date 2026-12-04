@@ -50,7 +50,7 @@ jobs:
         uses: BudgetGate/soroban-budget-action@v0.2.3
         with:
           fixture-path: budget/fixture.json
-          binary-version: '0.2.6'
+          binary-version: '0.2.7'
           # Also submit each measured call and fail when one fails on the network (a call that
           # simulates but fails when it runs). Core signs with the run's key: the throwaway key
           # build-fixture.sh passes on, or your secret on pushes. Changes the state of the contracts

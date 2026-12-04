@@ -46,7 +46,7 @@ jobs:
       - uses: BudgetGate/soroban-budget-action@v0.2.3
         with:
           fixture-path: budget/fixture.json
-          binary-version: 0.2.6
+          binary-version: 0.2.7
 ```
 
 - **Core binary:** `binary-version` downloads the runner's binary from that core release (`budget-core-<os>-<arch>`, for example `budget-core-linux-amd64` or `budget-core-windows-arm64.exe`), checks it against the release's `SHA256SUMS`, and caches it. Core releases after v0.2.1 include Linux, macOS and Windows on x64 and arm64; v0.2.1 and earlier only include Linux x64, so on other runners those versions fail with a message saying so. On any other runner, build core yourself and pass `binary-path`.
@@ -66,7 +66,7 @@ jobs:
 | `rpc-url` | No | core's default (testnet) | Soroban RPC endpoint, used with `fixture-path`. If it contains an API key, pass it from a secret. The value is masked in the log either way. |
 | `new-path` | No | `new.json` | An existing snapshot to compare, used when `fixture-path` is not set. On a pull request it must not be committed. |
 | `baseline-path` | No | `baseline.json` | Baseline snapshot file. When it does not exist, the cached baseline is used. On a pull request a committed file is read from the base commit. |
-| `binary-version` | No | — | Core release to download, for example `0.2.6`. Linux, macOS and Windows runners on x64 or arm64 with core releases after v0.2.1; Linux x64 only with v0.2.1 and earlier. |
+| `binary-version` | No | — | Core release to download, for example `0.2.7`. Linux, macOS and Windows runners on x64 or arm64 with core releases after v0.2.1; Linux x64 only with v0.2.1 and earlier. |
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |

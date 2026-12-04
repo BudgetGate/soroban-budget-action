@@ -24,7 +24,7 @@ inputs:
     description: 'Path to a budget-core binary (defaults to ./budget-core); wins over binary-version; on a pull request it must not be committed'
     required: false
   binary-version:
-    description: 'soroban-budget-core release to download, e.g. 0.2.6; picks the runner''s binary (Linux, macOS or Windows, x64 or arm64; core v0.2.1 and earlier only ship Linux x64) and checks it against the release SHA256SUMS'
+    description: 'soroban-budget-core release to download, e.g. 0.2.7; picks the runner''s binary (Linux, macOS or Windows, x64 or arm64; core v0.2.1 and earlier only ship Linux x64) and checks it against the release SHA256SUMS'
     required: false
   execute:
     description: 'true to have core submit each fixture call after measuring it and fail when one fails on the network (needs core 0.2.6 or later, fixture-path and the source account''s secret key in the BUDGET_GATE_SECRET_KEY environment variable). Changes ledger state: use it with contracts deployed for the run'
