@@ -52,13 +52,18 @@ export async function run(): Promise<void> {
       core.setSecret(rpcUrl);
     }
     let binaryPath = core.getInput('binary-path');
-    const binaryVersion = core.getInput('binary-version');
+    let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
     const execute = parseExecute(core.getInput('execute'));
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
 
+    // Download a tested core version when none is given (#143).
+    if (!binaryPath && !binaryVersion) {
+      binaryVersion = '0.2.8';
+      core.info('No binary-version given; downloading the tested core v0.2.8.');
+    }
     // Download binary if version is specified
     const useRelease = Boolean(binaryVersion && !binaryPath);
     if (useRelease) {
