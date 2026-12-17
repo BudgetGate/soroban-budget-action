@@ -33,6 +33,19 @@ inputs:
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  save-on:
+    description: 'Comma-separated events that may save a baseline: push, schedule, workflow_dispatch (default push)'
+    required: false
+    default: 'push'
+  baseline-branches:
+    description: 'Comma-separated branch names or glob patterns that save and use baselines (default: the default branch only)'
+    required: false
+  baseline-release:
+    description: 'Release tag, or "latest", whose snapshot asset is used as the baseline on pull requests'
+    required: false
+  override-label:
+    description: 'Label that accepts a regression on a pull request (e.g. budget-approved)'
+    required: false
 
 outputs:
   regression_detected:

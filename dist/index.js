@@ -48859,7 +48859,12 @@ exports.BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-async function resolveBaseline(baselinePath, token) {
+async function resolveBaseline(baselinePath, token, releaseBaseline) {
+    if (releaseBaseline) {
+        const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
+        if (fromRelease)
+            return fromRelease;
+    }
     if (!fs.existsSync(baselinePath)) {
         return resolveCachedBaseline(baselinePath);
     }
@@ -48934,6 +48939,44 @@ async function saveBaseline(snapshotPath) {
     }
     catch (e) {
         core.warning(`Failed to save baseline cache: ${e}`);
+    }
+}
+// resolveReleaseBaseline downloads a snapshot attached to a release and uses it as the baseline.
+async function resolveReleaseBaseline(token, selector) {
+    try {
+        const octokit = github.getOctokit(token);
+        const { owner, repo } = github.context.repo;
+        const release = selector === 'latest'
+            ? await octokit.rest.repos.getLatestRelease({ owner, repo })
+            : await octokit.rest.repos.getReleaseByTag({ owner, repo, tag: selector });
+        const asset = (release.data.assets || []).find((a) => /\.json$/i.test(a.name) && /baseline|snapshot/i.test(a.name));
+        if (!asset) {
+            core.warning(`Release ${release.data.tag_name} has no baseline snapshot asset; falling back to the normal baseline.`);
+            return undefined;
+        }
+        if (asset.size && asset.size > 1000000) {
+            core.warning(`Release baseline asset is too large (${asset.size} bytes); falling back to the normal baseline.`);
+            return undefined;
+        }
+        const res = await fetch(asset.browser_download_url);
+        if (!res.ok)
+            throw new Error(`HTTP ${res.status}`);
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.byteLength > 1000000) {
+            core.warning('Release baseline asset exceeds the size limit; falling back to the normal baseline.');
+            return undefined;
+        }
+        // Treat the downloaded file as data only: parse it before using it.
+        JSON.parse(buf.toString('utf8'));
+        const outPath = '.budgetgate/release-baseline.json';
+        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        fs.writeFileSync(outPath, buf);
+        core.info(`Using the baseline from release ${release.data.tag_name}.`);
+        return { path: outPath, note: `> **Baseline from release ${release.data.tag_name}.**` };
+    }
+    catch (e) {
+        core.warning(`Could not use the release baseline (${selector}): ${e}. Falling back to the normal baseline.`);
+        return undefined;
     }
 }
 
@@ -49485,6 +49528,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseExecute = parseExecute;
+exports.isTruthy = isTruthy;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49512,6 +49556,29 @@ function isDefaultBranchPush() {
     }
     return github.context.ref === 'refs/heads/main' || github.context.ref === 'refs/heads/master';
 }
+// matchesBranchPattern supports simple glob patterns with '*'.
+function matchesBranchPattern(branch, pattern) {
+    if (pattern === branch)
+        return true;
+    if (!pattern.includes('*'))
+        return false;
+    const re = new RegExp('^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
+    return re.test(branch);
+}
+// shouldSaveBaseline decides whether a baseline is saved on this run.
+function shouldSaveBaseline(saveOn, baselineBranches) {
+    const eventName = github.context.eventName || 'push';
+    if (!saveOn.includes(eventName)) {
+        core.info(`Not saving a baseline: event "${eventName}" is not in save-on (${saveOn.join(', ')}).`);
+        return false;
+    }
+    const branch = (github.context.ref || '').replace('refs/heads/', '');
+    const ok = baselineBranches.some((p) => matchesBranchPattern(branch, p));
+    if (!ok) {
+        core.info(`Not saving a baseline: branch "${branch}" is not in baseline-branches.`);
+    }
+    return ok;
+}
 // parseExecute reads the execute input. Anything but true or false fails the run, so a typo cannot
 // silently turn the check off.
 function parseExecute(value) {
@@ -49523,6 +49590,10 @@ function parseExecute(value) {
         return true;
     }
     throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
+}
+function isTruthy(value) {
+    const v = (value ?? '').trim().toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
 async function run() {
     try {
@@ -49539,6 +49610,11 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         const binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
+        const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
+        const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
+        const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
+        const releaseBaseline = core.getInput('baseline-release') || core.getInput('release-baseline');
+        const overrideLabel = core.getInput('override-label') || core.getInput('override_label');
         const execute = parseExecute(core.getInput('execute'));
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
@@ -49557,7 +49633,7 @@ async function run() {
         if (!fixturePath) {
             await (0, committed_files_1.rejectPullRequestFile)(newPath || 'new.json', 'The new snapshot', 'Write it in an earlier step without committing it, or use fixture-path.');
         }
-        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token);
+        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline);
         core.info(`Running Soroban Budget Guard Core against ${baseline.path}`);
         let output = '';
         let errorOutput = '';
@@ -49601,8 +49677,41 @@ async function run() {
         const badgeUrl = hasRegression
             ? `https://img.shields.io/badge/BudgetGate-${failedBadge}-red`
             : 'https://img.shields.io/badge/BudgetGate-Passing-success';
+        // Override label: a trusted maintainer can accept a regression on a pull request.
+        let acceptedOverride = false;
+        let acceptedBy = '';
+        let acceptedAt = '';
+        if (hasRegression && overrideLabel && github.context.payload.pull_request) {
+            try {
+                const octokit = github.getOctokit(token);
+                const { owner, repo } = github.context.repo;
+                const prNumber = github.context.payload.pull_request.number;
+                const prData = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber });
+                const labels = (prData.data.labels || []).map((l) => l.name);
+                if (labels.includes(overrideLabel)) {
+                    acceptedOverride = true;
+                    try {
+                        const events = await octokit.rest.issues.listEvents({ owner, repo, issue_number: prNumber, per_page: 100 });
+                        const labeled = (events.data || []).reverse().find((e) => e.event === 'labeled' && e.label?.name === overrideLabel);
+                        if (labeled) {
+                            acceptedBy = labeled.actor?.login || '';
+                            acceptedAt = labeled.created_at || '';
+                        }
+                    }
+                    catch (e) {
+                        core.info(`Could not read the label event: ${e}`);
+                    }
+                }
+            }
+            catch (e) {
+                core.warning(`Could not read pull request labels: ${e}`);
+            }
+        }
+        const overrideNote = acceptedOverride
+            ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
+            : '';
         const note = baseline.note ? `${baseline.note}\n\n` : '';
-        const report = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}\n\n*Generated by BudgetGate*`;
+        const report = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}\n\n*Generated by BudgetGate*`;
         // The job summary shows the report on every run, including where a comment cannot be posted.
         await writeSummary(report);
         // Post the markdown table to the PR
@@ -49619,9 +49728,9 @@ async function run() {
         else {
             core.info('Not running in a Pull Request context. Skipping comment generation.');
             // Merged code is the new reference, so the snapshot is saved even after a regression.
-            if (isDefaultBranchPush()) {
+            if (shouldSaveBaseline(saveOn, baselineBranchList)) {
                 await (0, baseline_1.saveBaseline)(snapshotPath);
-                if (historyBranch) {
+                if (historyBranch && isDefaultBranchPush()) {
                     try {
                         await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
                     }
@@ -49631,8 +49740,9 @@ async function run() {
                 }
             }
         }
-        core.setOutput('regression_detected', hasRegression.toString());
-        if (hasRegression) {
+        const regressionFailed = hasRegression && !acceptedOverride;
+        core.setOutput('regression_detected', regressionFailed.toString());
+        if (regressionFailed) {
             core.setFailed(execute
                 ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
                 : 'Resource cost regression detected! Check the PR comment for details.');
