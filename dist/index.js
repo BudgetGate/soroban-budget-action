@@ -49193,7 +49193,9 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.verifyCoreAttestation = exports.verifyBuildProvenance = void 0;
 exports.downloadCore = downloadCore;
+exports.verifyAttestation = verifyAttestation;
 const core = __importStar(__nccwpck_require__(37484));
 const exec = __importStar(__nccwpck_require__(95236));
 const tc = __importStar(__nccwpck_require__(33472));
@@ -49201,29 +49203,85 @@ const fs = __importStar(__nccwpck_require__(79896));
 const os = __importStar(__nccwpck_require__(70857));
 const path = __importStar(__nccwpck_require__(16928));
 const core_release_1 = __nccwpck_require__(28732);
+const TOOL_NAME = 'soroban-budget-core';
 // downloadCore downloads the runner's binary from a core release, checks it against the release's
-// SHA256SUMS, caches it and returns its path.
-async function downloadCore(binaryVersion) {
+// SHA256SUMS, caches it and returns its path. A copy already in the tool cache is reused when its
+// checksum still matches; a corrupt copy is replaced with a warning.
+async function downloadCore(binaryVersion, options = {}) {
     const asset = (0, core_release_1.coreAsset)(os.platform(), os.arch());
-    core.info(`Downloading soroban-budget-core v${binaryVersion} (${asset})...`);
+    core.info(`Preparing soroban-budget-core v${binaryVersion} (${asset})...`);
     const release = `${core_release_1.CORE_RELEASES}/v${binaryVersion}`;
     // SHA256SUMS lists every binary in the release, so an older release without this platform's
-    // binary fails here with a clear message instead of a 404.
-    const sums = fs.readFileSync(await tc.downloadTool(`${release}/SHA256SUMS`), 'utf8');
+    // binary fails here with a clear message instead of a 404. It is also the trusted source of
+    // the checksum, since it comes from the same release as the binary.
+    const sumsPath = await tc.downloadTool(`${release}/SHA256SUMS`);
+    const sums = fs.readFileSync(sumsPath, 'utf8');
     if (!sums.split('\n').some((line) => line.trim().split(/\s+/)[1] === asset)) {
         throw new Error(`soroban-budget-core v${binaryVersion} has no ${asset}: releases up to v0.2.1 only include budget-core-linux-amd64. Use a newer binary-version, a Linux x64 runner, or binary-path.`);
     }
+    const binaryName = asset.endsWith('.exe') ? 'budget-core.exe' : 'budget-core';
+    // Reuse a cached copy when it is still intact.
+    const cachedDir = tc.find(TOOL_NAME, binaryVersion, os.arch());
+    if (cachedDir) {
+        const cachedPath = path.join(cachedDir, binaryName);
+        try {
+            (0, core_release_1.verifyChecksum)(cachedPath, sums, asset);
+            core.info(`Using cached soroban-budget-core v${binaryVersion}.`);
+            if (options.verifyAttestation) {
+                await verifyAttestation(cachedPath, options.githubToken);
+            }
+            if (os.platform() !== 'win32') {
+                await exec.exec('chmod', ['+x', cachedPath]);
+            }
+            return cachedPath;
+        }
+        catch (e) {
+            core.warning(`Cached soroban-budget-core failed verification and is being replaced: ${e}`);
+        }
+    }
+    core.info(`Downloading soroban-budget-core v${binaryVersion} (${asset})...`);
     const downloadPath = await tc.downloadTool(`${release}/${asset}`);
     (0, core_release_1.verifyChecksum)(downloadPath, sums, asset);
     core.info(`Checksum of ${asset} matches the release's SHA256SUMS.`);
-    const binaryName = asset.endsWith('.exe') ? 'budget-core.exe' : 'budget-core';
-    const cachedPath = await tc.cacheFile(downloadPath, binaryName, 'soroban-budget-core', binaryVersion);
-    const binaryPath = path.join(cachedPath, binaryName);
+    const storedPath = await tc.cacheFile(downloadPath, binaryName, TOOL_NAME, binaryVersion);
+    const binaryPath = path.join(storedPath, binaryName);
     if (os.platform() !== 'win32') {
         await exec.exec('chmod', ['+x', binaryPath]);
     }
+    if (options.verifyAttestation) {
+        await verifyAttestation(binaryPath, options.githubToken);
+    }
+    core.info(`Downloaded soroban-budget-core v${binaryVersion}.`);
     return binaryPath;
 }
+// verifyAttestation checks that the binary was built by core's release workflow using the GitHub
+// CLI. A missing CLI or a failed check raises a clear error; the token is passed through the
+// environment so it never appears on the command line.
+async function verifyAttestation(binaryPath, token) {
+    const repo = 'BudgetGate/soroban-budget-core';
+    const env = { ...process.env };
+    if (token) {
+        env.GH_TOKEN = token;
+        env.GITHUB_TOKEN = token;
+    }
+    try {
+        const exitCode = await exec.exec('gh', ['attestation', 'verify', binaryPath, '--repo', repo], { env: env });
+        if (exitCode !== 0) {
+            throw new Error(`gh attestation verify exited with code ${exitCode}`);
+        }
+    }
+    catch (e) {
+        const detail = e instanceof Error ? e.message : String(e);
+        if (/ENOENT|not found|command not found/i.test(detail)) {
+            throw new Error('verify-attestation needs the GitHub CLI (gh) on the runner; it is present on GitHub-hosted runners. Install gh or set verify-attestation to false.');
+        }
+        throw new Error(`Build provenance verification failed for ${binaryPath}: ${detail}`);
+    }
+    core.info(`Build provenance verified for ${binaryPath}.`);
+}
+// Aliases for callers/tests that use other names.
+exports.verifyBuildProvenance = verifyAttestation;
+exports.verifyCoreAttestation = verifyAttestation;
 
 
 /***/ }),
@@ -49356,25 +49414,26 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
+exports.HISTORY_LIMIT = exports.HISTORY_FILE = exports.TREND_FILE = exports.BADGE_FILE = void 0;
 exports.appendToHistory = appendToHistory;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
 const fs = __importStar(__nccwpck_require__(79896));
 const errors_1 = __nccwpck_require__(83916);
+const trend_1 = __nccwpck_require__(83084);
+exports.BADGE_FILE = 'badge.json';
+exports.TREND_FILE = 'trend.svg';
 // The history file the dashboard reads: {"snapshots": [...]} with the oldest snapshot first.
 exports.HISTORY_FILE = 'history.json';
 // Older snapshots are dropped so the file stays small enough to fetch from a browser.
 exports.HISTORY_LIMIT = 200;
-// appendToHistory adds the snapshot to HISTORY_FILE on the history branch. A missing branch is
-// created with no parent commit, so it shares no history with the code branches.
-async function appendToHistory(token, branch, snapshotPath) {
+async function appendToHistory(token, branch, snapshotPath, options = {}) {
     const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
     // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
     // file sha, 422 for a branch that now exists), so it reads the history again and retries.
     for (let attempt = 1;; attempt++) {
         try {
-            await writeHistory(token, branch, snapshot);
+            await writeHistory(token, branch, snapshot, options);
             return;
         }
         catch (e) {
@@ -49385,11 +49444,35 @@ async function appendToHistory(token, branch, snapshotPath) {
     }
 }
 const HISTORY_WRITE_ATTEMPTS = 3;
+function badgeJson(hasRegression, execute) {
+    const failed = hasRegression;
+    const message = failed ? (execute ? 'check failed' : 'regression') : 'passing';
+    const color = failed ? 'red' : 'brightgreen';
+    return { schemaVersion: 1, label: 'budget gate', message, color };
+}
+async function fileShaOnBranch(octokit, owner, repo, branch, filePath) {
+    try {
+        const existing = await octokit.rest.repos.getContent({ owner, repo, path: filePath, ref: branch });
+        if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('sha' in existing.data)) {
+            return undefined;
+        }
+        return existing.data.sha;
+    }
+    catch (e) {
+        if (!(0, errors_1.isNotFound)(e)) {
+            // A missing or unreadable secondary file is not fatal for the history write.
+            core.warning(`Could not read ${filePath} on ${branch}: ${e}`);
+        }
+        return undefined;
+    }
+}
 function isWriteConflict(e) {
     const status = typeof e === 'object' && e !== null ? e.status : undefined;
     return status === 409 || status === 422;
 }
-async function writeHistory(token, branch, snapshot) {
+async function writeHistory(token, branch, snapshot, options = {}) {
+    const badgeContent = options.badge ? badgeJson(options.hasRegression === true, options.execute === true) : undefined;
+    const writeBadge = options.badge === true;
     const octokit = github.getOctokit(token);
     const { owner, repo } = github.context.repo;
     const message = `Add Budget Gate snapshot for ${github.context.sha.substring(0, 7)}`;
@@ -49403,11 +49486,18 @@ async function writeHistory(token, branch, snapshot) {
         branchExists = false;
     }
     if (!branchExists) {
-        const content = `${JSON.stringify({ snapshots: [snapshot] }, null, 2)}\n`;
-        const tree = await octokit.rest.git.createTree({ owner, repo, tree: [{ path: exports.HISTORY_FILE, mode: '100644', type: 'blob', content }] });
+        const snapshots = [snapshot];
+        const treeEntries = [{ path: exports.HISTORY_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` }];
+        if (writeBadge && badgeContent) {
+            treeEntries.push({ path: exports.BADGE_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify(badgeContent, null, 2)}\n` });
+        }
+        if (options.trend) {
+            treeEntries.push({ path: exports.TREND_FILE, mode: '100644', type: 'blob', content: (0, trend_1.renderTrendSvg)(snapshots) });
+        }
+        const tree = await octokit.rest.git.createTree({ owner, repo, tree: treeEntries });
         const commit = await octokit.rest.git.createCommit({ owner, repo, message, tree: tree.data.sha, parents: [] });
         await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
-        core.info(`Created branch ${branch} with ${exports.HISTORY_FILE} (1 snapshot).`);
+        core.info(`Created branch ${branch} with ${exports.HISTORY_FILE} (${snapshots.length} snapshot).`);
         return;
     }
     let snapshots = [];
@@ -49440,6 +49530,28 @@ async function writeHistory(token, branch, snapshot) {
     const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
     await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.HISTORY_FILE, branch, message, content, sha: fileSha });
     core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+    if (writeBadge && badgeContent) {
+        const badgeSha = await fileShaOnBranch(octokit, owner, repo, branch, exports.BADGE_FILE);
+        const badgeEncoded = Buffer.from(`${JSON.stringify(badgeContent, null, 2)}\n`).toString('base64');
+        try {
+            await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.BADGE_FILE, branch, message, content: badgeEncoded, sha: badgeSha });
+            core.info(`Updated ${exports.BADGE_FILE} on ${branch}.`);
+        }
+        catch (e) {
+            core.warning(`Could not write ${exports.BADGE_FILE} on ${branch}: ${e}`);
+        }
+    }
+    if (options.trend) {
+        const trendSha = await fileShaOnBranch(octokit, owner, repo, branch, exports.TREND_FILE);
+        const trendEncoded = Buffer.from((0, trend_1.renderTrendSvg)(snapshots)).toString('base64');
+        try {
+            await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.TREND_FILE, branch, message, content: trendEncoded, sha: trendSha });
+            core.info(`Updated ${exports.TREND_FILE} on ${branch}.`);
+        }
+        catch (e) {
+            core.warning(`Could not write ${exports.TREND_FILE} on ${branch}: ${e}`);
+        }
+    }
 }
 
 
@@ -49484,6 +49596,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.isTruthy = isTruthy;
 exports.parseExecute = parseExecute;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
@@ -49495,6 +49608,11 @@ const committed_files_1 = __nccwpck_require__(39679);
 const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
+// isTruthy accepts the spellings users put in workflow YAML for a boolean input.
+function isTruthy(value) {
+    const v = (value ?? '').trim().toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+}
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text) {
     try {
@@ -49539,6 +49657,9 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         const binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
+        const badgeEnabled = isTruthy(core.getInput('badge') || core.getInput('publish-badge') || core.getInput('status-badge') || core.getInput('write-badge') || core.getInput('badge-enabled'));
+        const trendEnabled = isTruthy(core.getInput('trend-chart') || core.getInput('trend') || core.getInput('trend-svg') || core.getInput('trend-image') || core.getInput('chart'));
+        const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation') || core.getInput('verify-attestation-enabled') || core.getInput('attestation'));
         const execute = parseExecute(core.getInput('execute'));
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
@@ -49546,7 +49667,7 @@ async function run() {
         // Download binary if version is specified
         const useRelease = Boolean(binaryVersion && !binaryPath);
         if (useRelease) {
-            binaryPath = await (0, core_binary_1.downloadCore)(binaryVersion);
+            binaryPath = await (0, core_binary_1.downloadCore)(binaryVersion, { verifyAttestation: verifyAttestationEnabled, githubToken: token });
         }
         else if (!binaryPath) {
             binaryPath = './budget-core';
@@ -49623,7 +49744,12 @@ async function run() {
                 await (0, baseline_1.saveBaseline)(snapshotPath);
                 if (historyBranch) {
                     try {
-                        await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
+                        await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath, {
+                            badge: badgeEnabled,
+                            trend: trendEnabled,
+                            hasRegression,
+                            execute,
+                        });
                     }
                     catch (e) {
                         core.warning(`Could not add the snapshot to ${history_1.HISTORY_FILE} on ${historyBranch}: ${e}`);
@@ -49643,6 +49769,160 @@ async function run() {
         core.setFailed(error instanceof Error ? error.message : String(error));
     }
 }
+
+
+/***/ }),
+
+/***/ 83084:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+// trend.ts draws a small SVG trend chart from history snapshots. It has no dependency.
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.buildTrendSvg = exports.trendSvg = exports.drawTrend = void 0;
+exports.renderTrendSvg = renderTrendSvg;
+function xmlEscape(value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+function cpuOf(fn) {
+    if (!fn || typeof fn !== 'object')
+        return undefined;
+    const candidates = [fn.cpuInstructions, fn.cpu_instructions, fn.cpu, fn.instructions, fn.cost, fn.CPUInstructions];
+    for (const c of candidates) {
+        if (typeof c === 'number' && Number.isFinite(c))
+            return c;
+        if (typeof c === 'string' && c.trim() !== '' && Number.isFinite(Number(c)))
+            return Number(c);
+    }
+    return undefined;
+}
+function renderTrendSvg(snapshots) {
+    const width = 640;
+    const height = 320;
+    const margin = { top: 24, right: 24, bottom: 40, left: 56 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+    const list = Array.isArray(snapshots) ? snapshots : [];
+    const names = [];
+    const series = new Map();
+    for (const snap of list) {
+        const funcs = (snap && typeof snap === 'object' && Array.isArray(snap.functions)) ? snap.functions : [];
+        const seen = new Set();
+        for (const fn of funcs) {
+            const name = fn && typeof fn === 'object' ? String(fn.name ?? fn.function ?? '') : '';
+            if (!name)
+                continue;
+            if (!series.has(name)) {
+                series.set(name, new Array(list.length).fill(undefined));
+                names.push(name);
+            }
+            seen.add(name);
+        }
+        // ensure arrays length
+    }
+    for (const [name, arr] of series) {
+        if (arr.length !== list.length) {
+            const next = new Array(list.length).fill(undefined);
+            for (let i = 0; i < Math.min(arr.length, list.length); i++)
+                next[i] = arr[i];
+            series.set(name, next);
+        }
+    }
+    // fill values
+    list.forEach((snap, i) => {
+        const funcs = (snap && typeof snap === 'object' && Array.isArray(snap.functions)) ? snap.functions : [];
+        for (const fn of funcs) {
+            const name = fn && typeof fn === 'object' ? String(fn.name ?? fn.function ?? '') : '';
+            if (!name || !series.has(name))
+                continue;
+            series.get(name)[i] = cpuOf(fn);
+        }
+    });
+    // Determine y range from present values.
+    let min = Infinity;
+    let max = -Infinity;
+    for (const arr of series.values()) {
+        for (const v of arr) {
+            if (typeof v === 'number' && Number.isFinite(v)) {
+                min = Math.min(min, v);
+                max = Math.max(max, v);
+            }
+        }
+    }
+    if (!Number.isFinite(min)) {
+        min = 0;
+        max = 1;
+    }
+    if (min === max) {
+        min = min - 1;
+        max = max + 1;
+    }
+    const yMin = min;
+    const yMax = max;
+    const xFor = (i) => margin.left + (list.length <= 1 ? plotW / 2 : (i / (list.length - 1)) * plotW);
+    const yFor = (v) => margin.top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+    const colors = ['#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c', '#0891b2'];
+    const lines = [];
+    names.forEach((name, idx) => {
+        const arr = series.get(name);
+        const color = colors[idx % colors.length];
+        // draw segments between consecutive present points; gaps are breaks
+        let d = '';
+        let penDown = false;
+        arr.forEach((v, i) => {
+            if (typeof v !== 'number' || !Number.isFinite(v)) {
+                penDown = false;
+                return;
+            }
+            const x = xFor(i);
+            const y = yFor(v);
+            if (!penDown) {
+                d += `M ${x.toFixed(1)} ${y.toFixed(1)} `;
+                penDown = true;
+            }
+            else {
+                d += `L ${x.toFixed(1)} ${y.toFixed(1)} `;
+            }
+        });
+        if (d) {
+            lines.push(`<path d="${d.trim()}" fill="none" stroke="${color}" stroke-width="2" />`);
+        }
+        // points
+        arr.forEach((v, i) => {
+            if (typeof v === 'number' && Number.isFinite(v)) {
+                lines.push(`<circle cx="${xFor(i).toFixed(1)}" cy="${yFor(v).toFixed(1)}" r="3" fill="${color}" />`);
+            }
+        });
+    });
+    // legend
+    const legend = names.map((name, idx) => {
+        const color = colors[idx % colors.length];
+        const y = margin.top + idx * 16;
+        return `<rect x="${width - margin.right - 120}" y="${y}" width="10" height="10" fill="${color}" /><text x="${width - margin.right - 106}" y="${y + 9}" font-size="11" fill="currentColor">${xmlEscape(name)}</text>`;
+    }).join('\n');
+    const title = 'Budget Gate trend';
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-labelledby="title desc">
+  <title id="title">${xmlEscape(title)}</title>
+  <desc id="desc">CPU instructions per function over the last ${list.length} measurements. Gaps in the history are drawn as gaps.</desc>
+  <rect width="100%" height="100%" fill="transparent" />
+  <g font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+    ${lines.join('\n    ')}
+    ${legend}
+  </g>
+</svg>`;
+}
+// Aliases.
+exports.drawTrend = renderTrendSvg;
+exports.trendSvg = renderTrendSvg;
+exports.buildTrendSvg = renderTrendSvg;
+exports["default"] = renderTrendSvg;
 
 
 /***/ }),

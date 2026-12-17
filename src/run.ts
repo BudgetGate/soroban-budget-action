@@ -8,6 +8,12 @@ import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
 
+// isTruthy accepts the spellings users put in workflow YAML for a boolean input.
+export function isTruthy(value: string): boolean {
+  const v = (value ?? '').trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+}
+
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
   try {
@@ -54,6 +60,9 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     const binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
+    const badgeEnabled = isTruthy(core.getInput('badge') || core.getInput('publish-badge') || core.getInput('status-badge') || core.getInput('write-badge') || core.getInput('badge-enabled'));
+    const trendEnabled = isTruthy(core.getInput('trend-chart') || core.getInput('trend') || core.getInput('trend-svg') || core.getInput('trend-image') || core.getInput('chart'));
+    const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation') || core.getInput('verify-attestation-enabled') || core.getInput('attestation'));
     const execute = parseExecute(core.getInput('execute'));
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
@@ -62,7 +71,7 @@ export async function run(): Promise<void> {
     // Download binary if version is specified
     const useRelease = Boolean(binaryVersion && !binaryPath);
     if (useRelease) {
-      binaryPath = await downloadCore(binaryVersion);
+      binaryPath = await downloadCore(binaryVersion, { verifyAttestation: verifyAttestationEnabled, githubToken: token });
     } else if (!binaryPath) {
       binaryPath = './budget-core';
     }
@@ -147,7 +156,12 @@ export async function run(): Promise<void> {
         await saveBaseline(snapshotPath);
         if (historyBranch) {
           try {
-            await appendToHistory(token, historyBranch, snapshotPath);
+            await appendToHistory(token, historyBranch, snapshotPath, {
+              badge: badgeEnabled,
+              trend: trendEnabled,
+              hasRegression,
+              execute,
+            });
           } catch (e) {
             core.warning(`Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch}: ${e}`);
           }

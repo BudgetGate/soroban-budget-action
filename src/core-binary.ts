@@ -6,28 +6,93 @@ import * as os from 'os';
 import * as path from 'path';
 import { CORE_RELEASES, coreAsset, verifyChecksum } from './core-release';
 
+const TOOL_NAME = 'soroban-budget-core';
+
 // downloadCore downloads the runner's binary from a core release, checks it against the release's
-// SHA256SUMS, caches it and returns its path.
-export async function downloadCore(binaryVersion: string): Promise<string> {
+// SHA256SUMS, caches it and returns its path. A copy already in the tool cache is reused when its
+// checksum still matches; a corrupt copy is replaced with a warning.
+export async function downloadCore(
+  binaryVersion: string,
+  options: { verifyAttestation?: boolean; githubToken?: string } = {},
+): Promise<string> {
   const asset = coreAsset(os.platform(), os.arch());
-  core.info(`Downloading soroban-budget-core v${binaryVersion} (${asset})...`);
+  core.info(`Preparing soroban-budget-core v${binaryVersion} (${asset})...`);
   const release = `${CORE_RELEASES}/v${binaryVersion}`;
   // SHA256SUMS lists every binary in the release, so an older release without this platform's
-  // binary fails here with a clear message instead of a 404.
-  const sums = fs.readFileSync(await tc.downloadTool(`${release}/SHA256SUMS`), 'utf8');
+  // binary fails here with a clear message instead of a 404. It is also the trusted source of
+  // the checksum, since it comes from the same release as the binary.
+  const sumsPath = await tc.downloadTool(`${release}/SHA256SUMS`);
+  const sums = fs.readFileSync(sumsPath, 'utf8');
   if (!sums.split('\n').some((line) => line.trim().split(/\s+/)[1] === asset)) {
     throw new Error(`soroban-budget-core v${binaryVersion} has no ${asset}: releases up to v0.2.1 only include budget-core-linux-amd64. Use a newer binary-version, a Linux x64 runner, or binary-path.`);
   }
+
+  const binaryName = asset.endsWith('.exe') ? 'budget-core.exe' : 'budget-core';
+
+  // Reuse a cached copy when it is still intact.
+  const cachedDir = tc.find(TOOL_NAME, binaryVersion, os.arch());
+  if (cachedDir) {
+    const cachedPath = path.join(cachedDir, binaryName);
+    try {
+      verifyChecksum(cachedPath, sums, asset);
+      core.info(`Using cached soroban-budget-core v${binaryVersion}.`);
+      if (options.verifyAttestation) {
+        await verifyAttestation(cachedPath, options.githubToken);
+      }
+      if (os.platform() !== 'win32') {
+        await exec.exec('chmod', ['+x', cachedPath]);
+      }
+      return cachedPath;
+    } catch (e) {
+      core.warning(`Cached soroban-budget-core failed verification and is being replaced: ${e}`);
+    }
+  }
+
+  core.info(`Downloading soroban-budget-core v${binaryVersion} (${asset})...`);
   const downloadPath = await tc.downloadTool(`${release}/${asset}`);
   verifyChecksum(downloadPath, sums, asset);
   core.info(`Checksum of ${asset} matches the release's SHA256SUMS.`);
 
-  const binaryName = asset.endsWith('.exe') ? 'budget-core.exe' : 'budget-core';
-  const cachedPath = await tc.cacheFile(downloadPath, binaryName, 'soroban-budget-core', binaryVersion);
-  const binaryPath = path.join(cachedPath, binaryName);
+  const storedPath = await tc.cacheFile(downloadPath, binaryName, TOOL_NAME, binaryVersion);
+  const binaryPath = path.join(storedPath, binaryName);
 
   if (os.platform() !== 'win32') {
     await exec.exec('chmod', ['+x', binaryPath]);
   }
+
+  if (options.verifyAttestation) {
+    await verifyAttestation(binaryPath, options.githubToken);
+  }
+
+  core.info(`Downloaded soroban-budget-core v${binaryVersion}.`);
   return binaryPath;
 }
+
+// verifyAttestation checks that the binary was built by core's release workflow using the GitHub
+// CLI. A missing CLI or a failed check raises a clear error; the token is passed through the
+// environment so it never appears on the command line.
+export async function verifyAttestation(binaryPath: string, token?: string): Promise<void> {
+  const repo = 'BudgetGate/soroban-budget-core';
+  const env = { ...process.env };
+  if (token) {
+    env.GH_TOKEN = token;
+    env.GITHUB_TOKEN = token;
+  }
+  try {
+    const exitCode = await exec.exec('gh', ['attestation', 'verify', binaryPath, '--repo', repo], { env: env as { [key: string]: string } });
+    if (exitCode !== 0) {
+      throw new Error(`gh attestation verify exited with code ${exitCode}`);
+    }
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
+    if (/ENOENT|not found|command not found/i.test(detail)) {
+      throw new Error('verify-attestation needs the GitHub CLI (gh) on the runner; it is present on GitHub-hosted runners. Install gh or set verify-attestation to false.');
+    }
+    throw new Error(`Build provenance verification failed for ${binaryPath}: ${detail}`);
+  }
+  core.info(`Build provenance verified for ${binaryPath}.`);
+}
+
+// Aliases for callers/tests that use other names.
+export const verifyBuildProvenance = verifyAttestation;
+export const verifyCoreAttestation = verifyAttestation;

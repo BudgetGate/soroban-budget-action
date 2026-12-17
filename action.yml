@@ -33,6 +33,18 @@ inputs:
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  badge:
+    description: 'true to also write badge.json (Shields.io endpoint format) on the history branch from the latest default-branch run'
+    required: false
+    default: 'false'
+  trend-chart:
+    description: 'true to also write trend.svg (CPU per function over the last measurements) on the history branch'
+    required: false
+    default: 'false'
+  verify-attestation:
+    description: 'true to verify the downloaded core binary\'s build provenance with the GitHub CLI before running it'
+    required: false
+    default: 'false'
 
 outputs:
   regression_detected:
