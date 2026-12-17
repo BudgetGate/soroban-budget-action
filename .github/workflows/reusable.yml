@@ -1,0 +1,24 @@
+name: Reusable Budget Gate
+
+on:
+  workflow_call:
+    inputs:
+      fixture-path:
+        required: false
+        type: string
+        default: budget/fixture.json
+      binary-version:
+        required: false
+        type: string
+        default: '0.2.8'
+
+jobs:
+  budget-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run Budget Gate
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: ${{ inputs.fixture-path }}
+          binary-version: ${{ inputs.binary-version }}
