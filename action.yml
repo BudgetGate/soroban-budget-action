@@ -33,6 +33,16 @@ inputs:
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  regression-label:
+    description: 'Label added to a pull request on a regression and removed when it passes. Off when empty'
+    required: false
+  issue-on-regression:
+    description: 'true to open or update an issue on a regression during a default-branch push'
+    required: false
+    default: 'false'
+  check-name:
+    description: 'Name of a check run to create on the measured commit with the report. Off when empty'
+    required: false
 
 outputs:
   regression_detected:
