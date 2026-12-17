@@ -33,6 +33,9 @@ inputs:
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  working-directory:
+    description: 'Directory to run the action in; relative paths in other inputs are resolved against it'
+    required: false
 
 outputs:
   regression_detected:

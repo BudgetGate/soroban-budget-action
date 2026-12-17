@@ -1,6 +1,8 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as exec from '@actions/exec';
+import * as fs from 'fs';
+import * as path from 'path';
 import { resolveBaseline, saveBaseline } from './baseline';
 import { COMMENT_MARKER, failedRunComment, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
@@ -55,6 +57,13 @@ export async function run(): Promise<void> {
     const binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
     const execute = parseExecute(core.getInput('execute'));
+    const workingDirectory = core.getInput('working-directory');
+    if (workingDirectory) {
+      const resolved = path.resolve(workingDirectory);
+      fs.mkdirSync(resolved, { recursive: true });
+      process.chdir(resolved);
+      core.info(`Working directory: ${resolved}`);
+    }
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
