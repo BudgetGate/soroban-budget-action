@@ -20,6 +20,13 @@ A GitHub Action that runs [soroban-budget-core](https://github.com/BudgetGate/so
 
 ## Usage
 
+Short steps:
+
+1. Add a fixture at `budget/fixture.json`.
+2. Add the workflow from the example below.
+3. Run on pull requests and pushes to `main`.
+4. Read the report in the PR comment or job summary.
+
 You need a [fixture](https://budgetgate.github.io/docs/core/api-reference#fixture-format): a JSON list of signed or `--build-only` transactions that call a deployed contract, for example `budget/fixture.json`.
 
 **A fixture measures whatever contract it calls.** If it calls a contract you deployed once, a pull request that changes the contract's code is measured on the old deployment and shows no change. To measure each commit's own code, build and deploy it in the workflow first and write the fixture against that deployment: see [Measure each commit's contract code](#measure-each-commits-contract-code). The workflow below suits a committed fixture.
