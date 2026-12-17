@@ -44,6 +44,92 @@ OUT=budget/fixture.json
 network=testnet
 key=budget-gate-run
 
+# ---------- validation (#160) ----------
+# Collect every known name (contracts + accounts) so placeholders can be checked.
+known_names=()
+contract_names=()
+for entry in "${CONTRACTS[@]}"; do
+  read -r cname cwasm crest <<< "$entry"
+  [ -n "$cname" ] || continue
+  contract_names+=("$cname")
+  known_names+=("$cname")
+done
+for account in ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; do
+  [ -n "$account" ] || continue
+  known_names+=("$account")
+done
+
+errors=()
+# reserved placeholder name
+for name in "${known_names[@]}"; do
+  if [ "$name" = "ADDRESS" ]; then
+    errors+=("reserved placeholder name 'ADDRESS' is used as a contract or account name")
+  fi
+done
+# unique names across contracts and accounts
+declare -A name_seen=()
+for name in "${known_names[@]}"; do
+  [ -n "$name" ] || continue
+  if [ -n "${name_seen[$name]:-}" ]; then
+    errors+=("duplicate name across contracts and accounts: $name")
+  fi
+  name_seen[$name]=1
+done
+# unique call names + known contract names
+declare -A call_seen=()
+for entry in "${CALLS[@]}"; do
+  read -r callname contractname crest <<< "$entry"
+  [ -n "$callname" ] || continue
+  if [ -n "${call_seen[$callname]:-}" ]; then
+    errors+=("duplicate call name: $callname")
+  fi
+  call_seen[$callname]=1
+  # known contract name
+  found=0
+  for cn in "${contract_names[@]}"; do
+    [ "$cn" = "$contractname" ] && { found=1; break; }
+  done
+  if [ "$found" = "0" ]; then
+    errors+=("CALLS names unknown contract: $contractname (in '$entry')")
+  fi
+done
+
+# placeholder check: every {word} must resolve to ADDRESS or a known name
+check_placeholders() {
+  local text="$1" label="$2"
+  local ph
+  # extract {word} tokens
+  while IFS= read -r ph; do
+    [ -z "$ph" ] && continue
+    local inner="${ph#\{}"; inner="${inner%\}}"
+    case "$inner" in
+      ADDRESS) continue ;;
+    esac
+    local ok=0
+    for kn in "${known_names[@]}"; do
+      [ "$kn" = "$inner" ] && { ok=1; break; }
+    done
+    if [ "$ok" = "0" ]; then
+      errors+=("unknown placeholder {$inner} in $label: $text")
+    fi
+  done < <(printf '%s' "$text" | grep -oE '\{[A-Za-z_][A-Za-z0-9_]*\}' | sort -u)
+}
+
+for entry in "${CONTRACTS[@]}"; do
+  check_placeholders "$entry" "CONTRACTS"
+done
+for entry in "${CALLS[@]}"; do
+  check_placeholders "$entry" "CALLS"
+done
+
+if [ "${#errors[@]}" -gt 0 ]; then
+  echo "build-fixture.sh: problems found before deploying:" >&2
+  for e in "${errors[@]}"; do
+    echo "  - $e" >&2
+  done
+  exit 1
+fi
+
 # Testnet RPC calls sometimes time out; try each network step up to three times.
 retry() {
   local attempt
@@ -183,6 +269,72 @@ for account in ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; do
   ids+=("$(stellar keys address "$key-$account")")
 done
 stellar contract build
+
+# ---------- wasm existence check (#160) ----------
+for entry in "${CONTRACTS[@]}"; do
+  read -r cname cwasm crest <<< "$entry"
+  [ -n "$cname" ] || continue
+  if [ ! -f "$cwasm" ]; then
+    echo "build-fixture.sh: wasm file not found after build: $cwasm" >&2
+    echo "Available wasm files:" >&2
+    find . -type f -name '*.wasm' 2>/dev/null | sed 's/^/  /' >&2
+    exit 1
+  fi
+done
+
+# ---------- wasm size + sha256 report (#162) ----------
+wasm_info_file="budget/wasm-info.json"
+mkdir -p "$(dirname "$wasm_info_file")"
+info_entries=()
+for entry in "${CONTRACTS[@]}"; do
+  read -r cname cwasm crest <<< "$entry"
+  [ -n "$cname" ] || continue
+  size="$(wc -c < "$cwasm" | tr -d ' ')"
+  sha="$(sha256sum "$cwasm" | awk '{print $1}')"
+  info_entries+=("$(jq -cn --arg name "$cname" --arg wasm "$cwasm" --argjson size "$size" --arg sha "$sha" '{name:$name,wasm:$wasm,size:$size,sha256:$sha}')")
+done
+( IFS=,; printf '[%s]\n' "${info_entries[*]}" ) > "$wasm_info_file"
+
+# base comparison
+base_file=""
+if [ -n "${GITHUB_BASE_SHA:-}" ]; then
+  base_file="$(mktemp)"
+  if git show "${GITHUB_BASE_SHA}:budget/wasm-info.json" > "$base_file" 2>/dev/null; then :; else base_file=""; fi
+elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+  base_file="$(mktemp)"
+  if git show "HEAD~1:budget/wasm-info.json" > "$base_file" 2>/dev/null; then :; else base_file=""; fi
+fi
+
+# build status table
+table="| Contract | Wasm size (bytes) | SHA-256 | Status |\n|---|---|---|---|\n"
+for entry in "${info_entries[@]}"; do
+  cname="$(printf '%s' "$entry" | jq -r '.name')"
+  size="$(printf '%s' "$entry" | jq -r '.size')"
+  sha="$(printf '%s' "$entry" | jq -r '.sha256')"
+  status="unknown"
+  if [ -n "$base_file" ] && [ -f "$base_file" ]; then
+    base_entry="$(jq -c --arg n "$cname" '.[] | select(.name==$n)' "$base_file" 2>/dev/null | head -1)"
+    if [ -n "$base_entry" ]; then
+      base_size="$(printf '%s' "$base_entry" | jq -r '.size')"
+      base_sha="$(printf '%s' "$base_entry" | jq -r '.sha256')"
+      if [ "$base_size" = "$size" ] && [ "$base_sha" = "$sha" ]; then
+        status="unchanged"
+      else
+        status="changed"
+      fi
+    else
+      status="unknown"
+    fi
+  fi
+  table+="| $cname | $size | $sha | $status |\n"
+done
+
+echo "Wasm report:" >&2
+printf '%s\n' "$table" >&2
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  printf '%s\n' "$table" >> "$GITHUB_STEP_SUMMARY"
+fi
+# works without GitHub: already printed above
 
 for i in "${!CONTRACTS[@]}"; do
   split_words "$(fill "${CONTRACTS[$i]}")"

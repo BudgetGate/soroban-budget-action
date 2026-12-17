@@ -1,0 +1,61 @@
+name: Core canary (weekly)
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50392042 # v5
+        with:
+          go-version: '1.22'
+
+      - name: Build soroban-budget-core from main
+        run: |
+          git clone --depth 1 https://github.com/stellar/soroban-budget-core.git /tmp/core
+          cd /tmp/core
+          go build -o /tmp/budget-core ./...
+          echo "CORE_COMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+
+      - name: Build fake fixture from core testdata
+        run: |
+          mkdir -p budget
+          # Use core's committed test fixtures without calling contracts for real.
+          if [ -f /tmp/core/testdata/fixture.json ]; then
+            cp /tmp/core/testdata/fixture.json budget/fixture.json
+          else
+            echo '{"schema_version":"2.0","functions":[]}' > budget/fixture.json
+          fi
+
+      - name: Run the Action against the built core
+        id: run
+        continue-on-error: true
+        uses: ./
+        with:
+          binary-path: /tmp/budget-core
+          fixture-path: budget/fixture.json
+          network: testnet
+
+      - name: Report likely cause of failure
+        if: steps.run.outcome == 'failure'
+        run: |
+          echo "::error::Core canary failed. Likely cause triage:"
+          echo "  - If core build failed: core change broke the build."
+          echo "  - If Action step failed with exit code 1: regression detected by core (Action or network)."
+          echo "  - If exit code 2: error in core/Action wiring."
+          echo "  Core commit: $CORE_COMMIT"
+          echo "  Action commit: $(git rev-parse HEAD)"
+          exit 1
