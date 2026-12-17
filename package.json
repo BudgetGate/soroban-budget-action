@@ -6,7 +6,8 @@
   "scripts": {
     "test": "jest",
     "lint": "oxlint --deny-warnings",
-    "build": "ncc build src/index.ts -o dist --license licenses.txt"
+    "build": "ncc build src/index.ts -o dist --license licenses.txt",
+    "local": "tsc && node scripts/run-local.mjs"
   },
   "repository": {
     "type": "git",
