@@ -33,6 +33,10 @@ inputs:
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  comment:
+    description: 'When to post the PR comment: always, on-failure, on-change or never (default always)'
+    required: false
+    default: 'always'
 
 outputs:
   regression_detected:

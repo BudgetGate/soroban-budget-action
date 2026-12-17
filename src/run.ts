@@ -54,6 +54,11 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     const binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
+    const rawComment = core.getInput('comment');
+    const commentMode = rawComment && rawComment !== 'default' ? rawComment : 'always';
+    if (!['always', 'on-failure', 'on-change', 'never'].includes(commentMode)) {
+      throw new Error(`comment must be always, on-failure, on-change or never, not ${JSON.stringify(rawComment)}`);
+    }
     const execute = parseExecute(core.getInput('execute'));
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
@@ -135,10 +140,13 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
-      try {
-        await upsertReportComment(token, report);
-      } catch (e) {
-        core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
+      const shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+      if (shouldComment) {
+        try {
+          await upsertReportComment(token, report);
+        } catch (e) {
+          core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
+        }
       }
     } else {
       core.info('Not running in a Pull Request context. Skipping comment generation.');
