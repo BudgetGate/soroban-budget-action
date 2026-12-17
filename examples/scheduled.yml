@@ -1,0 +1,25 @@
+name: Budget Gate (scheduled)
+
+# Runs on a schedule so cost is recorded over time on the history branch.
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  budget-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run Budget Gate
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/fixture.json
+          binary-version: '0.2.8'
+          history-branch: budgetgate-history
+        env:
+          BUDGET_GATE_SECRET_KEY: ${{ secrets.BUDGET_GATE_SECRET_KEY }}
