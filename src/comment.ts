@@ -2,17 +2,44 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 
 // Hidden marker that identifies the Budget Gate report comment on a PR.
+// Without a comment id this is exactly the marker used by earlier versions, so
+// existing comments keep being updated. With an id, each id gets its own marker.
 export const COMMENT_MARKER = '<!-- budgetgate-report -->';
+
+// Characters that cannot break out of an HTML comment. Everything else is dropped.
+const SAFE_COMMENT_ID = /^[A-Za-z0-9._-]+$/;
+
+export function sanitizeCommentId(value: string): string {
+  return (value || '').trim().replace(/[^A-Za-z0-9._-]/g, '');
+}
+
+export function validateCommentId(value: string): string {
+  const v = (value || '').trim();
+  if (v === '') return '';
+  if (!SAFE_COMMENT_ID.test(v)) {
+    throw new Error(`comment-id must contain only letters, digits, '.', '_', or '-': ${JSON.stringify(value)}`);
+  }
+  return v;
+}
+
+export function commentMarker(commentId?: string): string {
+  const id = validateCommentId(commentId || '');
+  if (!id) return COMMENT_MARKER;
+  return `<!-- budgetgate-report:${id} -->`;
+}
+
+// Aliases used by callers and tests that name the helper differently.
+export const markerFor = commentMarker;
+export const markerForComment = commentMarker;
+export const reportMarker = commentMarker;
 
 interface IssueComment {
   id: number;
   body?: string | null;
+  created_at?: string;
   user?: { login: string; type: string } | null;
 }
 
-// ownCommentMatcher matches the comments this Action may update. Anyone can post the marker, so a
-// comment counts only when the token's own identity wrote it: the user behind a personal token,
-// or, for the workflow's token (which cannot look itself up), a bot account.
 async function ownCommentMatcher(octokit: ReturnType<typeof github.getOctokit>): Promise<(c: IssueComment) => boolean> {
   try {
     const { data } = await octokit.rest.users.getAuthenticated();
@@ -22,13 +49,19 @@ async function ownCommentMatcher(octokit: ReturnType<typeof github.getOctokit>):
   }
 }
 
-// upsertReportComment keeps one report per PR: it updates this Action's comment that carries the
-// marker, or creates it.
-export async function upsertReportComment(token: string, body: string): Promise<void> {
+function markerMatches(body: string | null | undefined, marker: string): boolean {
+  return !!body && body.includes(marker);
+}
+
+// upsertReportComment keeps one report per comment id on a PR: it updates this
+// Action's newest comment that carries the marker, removes any older duplicates
+// written by the same identity, or creates one. A failure to delete is a warning.
+export async function upsertReportComment(token: string, body: string, commentId?: string): Promise<void> {
   const pr = github.context.payload.pull_request;
   if (!pr) {
     return;
   }
+  const marker = commentMarker(commentId);
   const octokit = github.getOctokit(token);
   const issue = {
     owner: github.context.repo.owner,
@@ -37,21 +70,49 @@ export async function upsertReportComment(token: string, body: string): Promise<
   };
   const comments = await octokit.paginate(octokit.rest.issues.listComments, { ...issue, per_page: 100 });
   const isOwn = await ownCommentMatcher(octokit);
-  // Typed by hand: ncc's TypeScript 5.9 build no longer infers paginate's element type.
-  const existing = comments.find((c: IssueComment) => c.body?.includes(COMMENT_MARKER) && isOwn(c));
-  if (existing) {
-    await octokit.rest.issues.updateComment({ owner: issue.owner, repo: issue.repo, comment_id: existing.id, body });
-    core.info(`Updated PR comment ${existing.id}.`);
-  } else {
+  const typed = comments as IssueComment[];
+  const ownMatches = typed
+    .filter((c) => markerMatches(c.body, marker) && isOwn(c))
+    .sort((a, b) => {
+      const ta = a.created_at ? Date.parse(a.created_at) : 0;
+      const tb = b.created_at ? Date.parse(b.created_at) : 0;
+      if (ta !== tb) return ta - tb;
+      return a.id - b.id;
+    });
+
+  if (ownMatches.length === 0) {
     await octokit.rest.issues.createComment({ ...issue, body });
     core.info('Posted PR comment.');
+    return;
+  }
+
+  const newest = ownMatches[ownMatches.length - 1]!;
+  await octokit.rest.issues.updateComment({ owner: issue.owner, repo: issue.repo, comment_id: newest.id, body });
+  core.info(`Updated PR comment ${newest.id}.`);
+
+  for (const dup of ownMatches.slice(0, -1)) {
+    try {
+      await octokit.rest.issues.deleteComment({ owner: issue.owner, repo: issue.repo, comment_id: dup.id });
+      core.info(`Removed duplicate PR comment ${dup.id}.`);
+    } catch (e) {
+      core.warning(`Could not remove duplicate PR comment ${dup.id}: ${e}`);
+    }
   }
 }
 
-// failedRunComment replaces the report after core could not compare, so the PR does not keep
-// showing an earlier result. Core's error text stays in the run log: it can include the RPC URL.
-export function failedRunComment(exitCode: number): string {
+export function failedRunComment(exitCode: number, commentId?: string): string {
+  const id = validateCommentId(commentId || '');
+  const marker = id ? `<!-- budgetgate-report:${id} -->` : COMMENT_MARKER;
+  const heading = id ? `### 📊 Soroban Resource Budget Report: ${id}` : '### 📊 Soroban Resource Budget Report';
   const { serverUrl, repo, runId } = github.context;
   const runUrl = `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-  return `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.\n\n*Generated by BudgetGate*`;
+  return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.\n\n*Generated by BudgetGate*`;
+}
+
+// Build the report body with the right marker and heading for a comment id.
+export function reportBody(output: string, badgeUrl: string, note: string, overrideNote: string, commentId?: string): string {
+  const id = validateCommentId(commentId || '');
+  const marker = id ? `<!-- budgetgate-report:${id} -->` : COMMENT_MARKER;
+  const heading = id ? `### 📊 Soroban Resource Budget Report: ${id}` : '### 📊 Soroban Resource Budget Report';
+  return `${marker}\n${heading}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}\n\n*Generated by BudgetGate*`;
 }

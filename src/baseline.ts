@@ -35,13 +35,15 @@ export async function resolveBaseline(baselinePath: string, token: string): Prom
     return resolveCachedBaseline(baselinePath);
   }
   const pr = github.context.payload.pull_request;
-  const tracked = pr ? await trackedPath(baselinePath) : undefined;
-  if (!pr || !tracked) {
+  const mergeGroup = github.context.payload.merge_group;
+  const hasPrContext = Boolean(pr || mergeGroup);
+  const tracked = hasPrContext ? await trackedPath(baselinePath) : undefined;
+  if (!hasPrContext || !tracked) {
     core.info(`Using baseline file ${baselinePath}.`);
     return { path: baselinePath };
   }
 
-  const baseSha: string = pr.base?.sha ?? '';
+  const baseSha: string = (pr?.base?.sha ?? mergeGroup?.base_sha ?? mergeGroup?.base_commit?.sha ?? '') as string;
   const baseCopy = baseSha ? await fileAtCommit(token, tracked, baseSha) : undefined;
   if (baseCopy !== undefined) {
     fs.mkdirSync(path.dirname(BASE_BASELINE_PATH), { recursive: true });
@@ -66,7 +68,8 @@ export async function resolveBaseline(baselinePath: string, token: string): Prom
 // baseline with a visible note.
 async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
   const pr = github.context.payload.pull_request;
-  const baseSha: string = pr?.base?.sha ?? github.context.payload.before ?? '';
+  const mergeGroup = github.context.payload.merge_group;
+  const baseSha: string = (pr?.base?.sha ?? mergeGroup?.base_sha ?? mergeGroup?.base_commit?.sha ?? github.context.payload.before ?? '') as string;
   const exactKey = `${BASELINE_CACHE_PREFIX}${baseSha}`;
   try {
     const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
