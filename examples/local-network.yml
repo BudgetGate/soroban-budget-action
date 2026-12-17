@@ -1,0 +1,36 @@
+name: Budget Gate (local network)
+
+# Measures against a local Stellar network started in the job, so no testnet
+# friendbot or RPC rate limits are needed. Requires the stellar CLI quickstart
+# image or `stellar network` support; adjust the setup step to your runner.
+on:
+  pull_request:
+    branches: [ "main" ]
+  push:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  budget-check:
+    runs-on: ubuntu-latest
+    services:
+      stellar:
+        image: stellar/quickstart:latest
+        ports:
+          - 8000:8000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Deploy contracts and write the fixture
+        env:
+          NETWORK: local
+          RPC_URL: http://localhost:8000/soroban/rpc
+        run: budget/build-fixture.sh
+      - name: Run Budget Gate
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/fixture.json
+          binary-version: '0.2.8'
+          rpc-url: http://localhost:8000/soroban/rpc

@@ -28,6 +28,11 @@ CALLS=(
   # "set_memo token set_memo --memo 'paid in full'"
   # "transfer_from_alice token transfer --from {alice} --to {ADDRESS} --amount 10"
 )
+# Setup calls run before measuring, to put state in place (deposits, mints, ...). One per line:
+# contract name, function, then arguments, as for `stellar contract invoke`.
+SETUP_CALLS=(
+  # "vault deposit --from {ADDRESS} --amount 10"
+)
 # Extra accounts, one name per line, for calls that need authorization from an account other
 # than the transaction's source. Each gets a throwaway key funded by friendbot. The account must
 # exist: simulating authorization by a missing account skips the signature check and reports far
@@ -41,8 +46,17 @@ ACCOUNTS=(
 # or JSON ('Budget Gate', '[1, 2, 3]').
 OUT=budget/fixture.json
 
-network=testnet
+# Network to measure against (testnet, mainnet, futurenet, or a custom name). Override with NETWORK=...
+network="${NETWORK:-testnet}"
+# Optional RPC URL for a custom network (passed to the stellar CLI when set).
+rpc_url="${RPC_URL:-}"
 key=budget-gate-run
+
+# Optional file that defines CONTRACTS, CALLS, ACCOUNTS and SETUP_CALLS as bash arrays.
+if [ -n "${CONFIG_FILE:-}" ]; then
+  # shellcheck source=/dev/null
+  source "$CONFIG_FILE"
+fi
 
 # Testnet RPC calls sometimes time out; try each network step up to three times.
 retry() {
@@ -196,6 +210,15 @@ done
 # Fixture calls are simulated, not submitted, so they all see the storage the contracts have
 # right after deployment. To measure with state in place, submit setup calls here, for example:
 # retry stellar contract invoke --id "$(id_of vault)" --source "$key" --network "$network" -- deposit --from "$address" --amount 5
+
+# Run setup calls to put state in place before measuring.
+for setup in ${SETUP_CALLS[@]+"${SETUP_CALLS[@]}"}; do
+  split_words "$(fill "$setup")"
+  # First word is the contract name.
+  contract_name="${words[0]}"
+  id="$(id_of "$contract_name")"
+  retry stellar contract invoke --id "$id" --source "$key" --network "$network" -- "${words[@]:1}"
+done
 
 entries=()
 reported=" "
