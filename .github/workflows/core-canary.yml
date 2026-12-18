@@ -15,15 +15,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50392042 # v5
+      - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.26.12'
 
       - name: Build soroban-budget-core from main
         run: |
-          git clone --depth 1 https://github.com/stellar/soroban-budget-core.git /tmp/core
+          git clone --depth 1 https://github.com/BudgetGate/soroban-budget-core.git /tmp/core
           cd /tmp/core
-          go build -o /tmp/budget-core ./...
+          go build -o /tmp/budget-core .
           echo "CORE_COMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

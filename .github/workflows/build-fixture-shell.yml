@@ -13,8 +13,10 @@ jobs:
   shell-tests:
     strategy:
       fail-fast: false
+      # macOS ships bash 3.2, which lacks `declare -A` and sha256sum;
+      # the script relies on both, so it runs on Linux only.
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
