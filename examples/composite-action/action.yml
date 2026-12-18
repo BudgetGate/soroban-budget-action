@@ -1,0 +1,24 @@
+name: 'Budget Gate (composite)'
+description: 'Build the fixture, then run Budget Gate.'
+
+inputs:
+  fixture-path:
+    description: 'Path to the fixture JSON'
+    required: false
+    default: 'budget/fixture.json'
+  binary-version:
+    description: 'Core binary version'
+    required: false
+    default: '0.2.8'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Build, deploy and write the fixture
+      shell: bash
+      run: budget/build-fixture.sh
+    - name: Run Budget Gate
+      uses: BudgetGate/soroban-budget-action@v0.2.4
+      with:
+        fixture-path: ${{ inputs.fixture-path }}
+        binary-version: ${{ inputs.binary-version }}
