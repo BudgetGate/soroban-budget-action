@@ -49411,13 +49411,14 @@ function coreAsset(platform, arch) {
 // verifyChecksum checks a downloaded file against its line in a SHA256SUMS file
 // (`<sha256>  <name>` per line, as written by sha256sum).
 function verifyChecksum(filePath, sums, name) {
-    const line = sums.split('\n').map((l) => l.trim().split(/\s+/)).find((parts) => parts[1] === name);
+    const line = sums.split('\n').map((l) => l.trim().split(/\s+/)).find((parts) => parts.length >= 2 && parts[1] === name);
     if (!line) {
         throw new Error(`SHA256SUMS has no entry for ${name}`);
     }
     const actual = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
-    if (actual !== line[0].toLowerCase()) {
-        throw new Error(`Checksum mismatch for ${name}: expected ${line[0]}, got ${actual}`);
+    const expected = line[0];
+    if (!expected || actual !== expected.toLowerCase()) {
+        throw new Error(`Checksum mismatch for ${name}: expected ${expected}, got ${actual}`);
     }
 }
 
