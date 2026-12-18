@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Fake stellar CLI for offline testing of build-fixture.sh
+set -euo pipefail
+cmd="$1"; shift
+case "$cmd" in
+  keys)
+    sub="$1"; shift
+    case "$sub" in
+      generate)
+        # parse --overwrite etc; succeed
+        exit 0
+        ;;
+      add)
+        # read secret from stdin
+        cat >/dev/null
+        exit 0
+        ;;
+      address)
+        acct="$1"; shift
+        echo "GABCDEF1234567890"
+        exit 0
+        ;;
+      secret)
+        acct="$1"; shift
+        echo "SSECRET1234567890"
+        exit 0
+        ;;
+      fund)
+        exit 0
+        ;;
+    esac
+    ;;
+  contract)
+    sub="$1"; shift
+    case "$sub" in
+      build)
+        mkdir -p target/wasm32v1-none/release
+        printf 'wasm' > target/wasm32v1-none/release/my_contract.wasm
+        # also token if referenced
+        printf 'wasm' > target/wasm32v1-none/release/token.wasm 2>/dev/null || true
+        exit 0
+        ;;
+      id)
+        # wasm --salt ... 
+        echo "CABCDEF1234567890"
+        exit 0
+        ;;
+      deploy)
+        # fail once then fetch succeeds handled by script; just fail
+        exit 1
+        ;;
+      fetch)
+        # succeed (contract exists)
+        exit 0
+        ;;
+      invoke)
+        echo "AAAA"
+        exit 0
+        ;;
+    esac
+    ;;
+  ledger)
+    sub="$1"; shift
+    case "$sub" in
+      entry)
+        shift # fetch
+        shift # account? handle loosely
+        echo '{"entries":[{"account":{"id":"x"}}]}'
+        exit 0
+        ;;
+    esac
+    ;;
+  tx)
+    sub="$1"; shift
+    case "$sub" in
+      new)
+        exit 0
+        ;;
+    esac
+    ;;
+esac
+exit 0
