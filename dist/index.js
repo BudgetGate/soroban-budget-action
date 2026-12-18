@@ -49084,7 +49084,7 @@ async function markCommentInProgress(token, details) {
 }
 function parsePrHistory(body) {
     const m = body.match(/<!--\s*budgetgate-pr-history:(.*?)-->/s);
-    if (!m)
+    if (!m?.[1])
         return [];
     let parsed;
     try {

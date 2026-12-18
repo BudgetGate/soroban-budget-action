@@ -96,7 +96,7 @@ export interface PrHistoryEntry {
 
 export function parsePrHistory(body: string): PrHistoryEntry[] {
   const m = body.match(/<!--\s*budgetgate-pr-history:(.*?)-->/s);
-  if (!m) return [];
+  if (!m?.[1]) return [];
   let parsed: unknown;
   try {
     parsed = JSON.parse(m[1].trim());
