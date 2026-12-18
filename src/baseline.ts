@@ -132,9 +132,15 @@ async function resolveReleaseBaseline(token: string, selector: string): Promise<
       core.warning(`Release baseline asset is too large (${asset.size} bytes); falling back to the normal baseline.`);
       return undefined;
     }
-    const res = await fetch(asset.browser_download_url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
+    const assetResponse = await octokit.rest.repos.getReleaseAsset({
+      owner,
+      repo,
+      asset_id: asset.id,
+      headers: { accept: 'application/octet-stream' },
+    });
+    const buf = Buffer.isBuffer(assetResponse.data)
+      ? assetResponse.data
+      : Buffer.from(assetResponse.data as any);
     if (buf.byteLength > 1_000_000) {
       core.warning('Release baseline asset exceeds the size limit; falling back to the normal baseline.');
       return undefined;

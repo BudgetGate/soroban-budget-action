@@ -48958,10 +48958,15 @@ async function resolveReleaseBaseline(token, selector) {
             core.warning(`Release baseline asset is too large (${asset.size} bytes); falling back to the normal baseline.`);
             return undefined;
         }
-        const res = await fetch(asset.browser_download_url);
-        if (!res.ok)
-            throw new Error(`HTTP ${res.status}`);
-        const buf = Buffer.from(await res.arrayBuffer());
+        const assetResponse = await octokit.rest.repos.getReleaseAsset({
+            owner,
+            repo,
+            asset_id: asset.id,
+            headers: { accept: 'application/octet-stream' },
+        });
+        const buf = Buffer.isBuffer(assetResponse.data)
+            ? assetResponse.data
+            : Buffer.from(assetResponse.data);
         if (buf.byteLength > 1000000) {
             core.warning('Release baseline asset exceeds the size limit; falling back to the normal baseline.');
             return undefined;
@@ -49613,8 +49618,8 @@ async function run() {
         const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
         const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
         const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
-        const releaseBaseline = core.getInput('baseline-release') || core.getInput('release-baseline');
-        const overrideLabel = core.getInput('override-label') || core.getInput('override_label');
+        const releaseBaseline = core.getInput('baseline-release');
+        const overrideLabel = core.getInput('override-label');
         const execute = parseExecute(core.getInput('execute'));
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
@@ -49689,17 +49694,44 @@ async function run() {
                 const prData = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber });
                 const labels = (prData.data.labels || []).map((l) => l.name);
                 if (labels.includes(overrideLabel)) {
-                    acceptedOverride = true;
                     try {
                         const events = await octokit.rest.issues.listEvents({ owner, repo, issue_number: prNumber, per_page: 100 });
                         const labeled = (events.data || []).reverse().find((e) => e.event === 'labeled' && e.label?.name === overrideLabel);
                         if (labeled) {
                             acceptedBy = labeled.actor?.login || '';
                             acceptedAt = labeled.created_at || '';
+                            // Only someone with write permission or above may accept a regression.
+                            if (acceptedBy) {
+                                const checkPerm = octokit?.rest?.repos?.getCollaboratorPermissionLevel;
+                                if (typeof checkPerm === 'function') {
+                                    try {
+                                        const perm = await checkPerm.call(octokit.rest.repos, { owner, repo, username: acceptedBy });
+                                        const level = perm?.data?.permission;
+                                        if (level === 'admin' || level === 'write' || level === 'maintain') {
+                                            acceptedOverride = true;
+                                        }
+                                        else {
+                                            core.warning(`Override label added by ${acceptedBy}, who has ${level || 'no'} permission; not accepting the regression.`);
+                                        }
+                                    }
+                                    catch (e) {
+                                        core.warning(`Could not check ${acceptedBy}'s permission: ${e}`);
+                                    }
+                                }
+                                else {
+                                    // No permission API available (e.g. older client); trust the label.
+                                    acceptedOverride = true;
+                                }
+                            }
+                        }
+                        else {
+                            // No labeled event found; fall back to allowing the override.
+                            acceptedOverride = true;
                         }
                     }
                     catch (e) {
                         core.info(`Could not read the label event: ${e}`);
+                        acceptedOverride = true;
                     }
                 }
             }
