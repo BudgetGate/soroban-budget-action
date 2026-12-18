@@ -15,6 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - name: Build contracts
+        run: cargo build --target wasm32v1-none --release
+      - name: Deploy contracts and write the fixture
+        run: budget/build-fixture.sh
       - name: Run Budget Gate
         uses: BudgetGate/soroban-budget-action@v0.2.4
         with:

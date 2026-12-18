@@ -1,0 +1,1 @@
+# Soroban contract placeholder
