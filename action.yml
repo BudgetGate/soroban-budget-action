@@ -24,8 +24,9 @@ inputs:
     description: 'Path to a budget-core binary (defaults to ./budget-core); wins over binary-version; on a pull request it must not be committed'
     required: false
   binary-version:
-    description: 'soroban-budget-core release to download, e.g. 0.2.8; picks the runner''s binary (Linux, macOS or Windows, x64 or arm64; core v0.2.1 and earlier only ship Linux x64) and checks it against the release SHA256SUMS'
+    description: 'soroban-budget-core release to download, e.g. 0.2.8; picks the runner''s binary (Linux, macOS or Windows, x64 or arm64; core v0.2.1 and earlier only ship Linux x64) and checks it against the release SHA256SUMS. Use "latest" to resolve the newest release through the GitHub API (authenticated via github-token). Defaults to the tested 0.2.8.'
     required: false
+    default: '0.2.8'
   execute:
     description: 'true to have core submit each fixture call after measuring it and fail when one fails on the network (needs core 0.2.6 or later, fixture-path and the source account''s secret key in the BUDGET_GATE_SECRET_KEY environment variable). Changes ledger state: use it with contracts deployed for the run'
     required: false
@@ -45,6 +46,35 @@ inputs:
     required: false
   pr-number:
     description: 'Pull request number the report belongs to; validated against the workflow run when posting'
+    required: false
+  working-directory:
+    description: 'Directory to run the action in; relative paths in other inputs are resolved against it'
+    required: false
+  save-on:
+    description: 'Comma-separated events that may save a baseline: push, schedule, workflow_dispatch (default push)'
+    required: false
+    default: 'push'
+  baseline-branches:
+    description: 'Comma-separated branch names or glob patterns that save and use baselines (default: the default branch only)'
+    required: false
+  baseline-release:
+    description: 'Release tag, or "latest", whose snapshot asset is used as the baseline on pull requests'
+    required: false
+  override-label:
+    description: 'Label that accepts a regression on a pull request (e.g. budget-approved)'
+  comment:
+    description: 'When to post the PR comment: always, on-failure, on-change or never (default always)'
+    required: false
+    default: 'always'
+  regression-label:
+    description: 'Label added to a pull request on a regression and removed when it passes. Off when empty'
+    required: false
+  issue-on-regression:
+    description: 'true to open or update an issue on a regression during a default-branch push'
+    required: false
+    default: 'false'
+  check-name:
+    description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
 
 outputs:

@@ -2,6 +2,11 @@
 
 All notable changes to the Budget Gate GitHub Action. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Releases are exact tags ([releases](https://github.com/BudgetGate/soroban-budget-action/releases)); there is no moving `v0` tag, so pin a version such as `@v0.2.4`. Changes to `examples/` are listed with the release they shipped next to, although examples are not part of the Action's code.
 
+## [Unreleased]
+
+### Changed
+- `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
+
 ## [v0.2.4] - 2026-12-16
 
 ### Fixed
