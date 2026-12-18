@@ -94,5 +94,3 @@ export async function verifyAttestation(binaryPath: string, token?: string): Pro
 }
 
 // Aliases for callers/tests that use other names.
-export const verifyBuildProvenance = verifyAttestation;
-export const verifyCoreAttestation = verifyAttestation;

@@ -49193,7 +49193,6 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.verifyCoreAttestation = exports.verifyBuildProvenance = void 0;
 exports.downloadCore = downloadCore;
 exports.verifyAttestation = verifyAttestation;
 const core = __importStar(__nccwpck_require__(37484));
@@ -49280,8 +49279,6 @@ async function verifyAttestation(binaryPath, token) {
     core.info(`Build provenance verified for ${binaryPath}.`);
 }
 // Aliases for callers/tests that use other names.
-exports.verifyBuildProvenance = verifyAttestation;
-exports.verifyCoreAttestation = verifyAttestation;
 
 
 /***/ }),
@@ -49657,9 +49654,9 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         const binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
-        const badgeEnabled = isTruthy(core.getInput('badge') || core.getInput('publish-badge') || core.getInput('status-badge') || core.getInput('write-badge') || core.getInput('badge-enabled'));
-        const trendEnabled = isTruthy(core.getInput('trend-chart') || core.getInput('trend') || core.getInput('trend-svg') || core.getInput('trend-image') || core.getInput('chart'));
-        const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation') || core.getInput('verify-attestation-enabled') || core.getInput('attestation'));
+        const badgeEnabled = isTruthy(core.getInput('badge'));
+        const trendEnabled = isTruthy(core.getInput('trend-chart'));
+        const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation'));
         const execute = parseExecute(core.getInput('execute'));
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
@@ -49780,7 +49777,7 @@ async function run() {
 
 // trend.ts draws a small SVG trend chart from history snapshots. It has no dependency.
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.buildTrendSvg = exports.trendSvg = exports.drawTrend = void 0;
+exports.buildTrendSvg = exports.trendSvg = void 0;
 exports.renderTrendSvg = renderTrendSvg;
 function xmlEscape(value) {
     return String(value)
@@ -49919,7 +49916,6 @@ function renderTrendSvg(snapshots) {
 </svg>`;
 }
 // Aliases.
-exports.drawTrend = renderTrendSvg;
 exports.trendSvg = renderTrendSvg;
 exports.buildTrendSvg = renderTrendSvg;
 exports["default"] = renderTrendSvg;

@@ -60,9 +60,9 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     const binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
-    const badgeEnabled = isTruthy(core.getInput('badge') || core.getInput('publish-badge') || core.getInput('status-badge') || core.getInput('write-badge') || core.getInput('badge-enabled'));
-    const trendEnabled = isTruthy(core.getInput('trend-chart') || core.getInput('trend') || core.getInput('trend-svg') || core.getInput('trend-image') || core.getInput('chart'));
-    const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation') || core.getInput('verify-attestation-enabled') || core.getInput('attestation'));
+    const badgeEnabled = isTruthy(core.getInput('badge'));
+    const trendEnabled = isTruthy(core.getInput('trend-chart'));
+    const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation'));
     const execute = parseExecute(core.getInput('execute'));
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
