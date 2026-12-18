@@ -1,8 +1,8 @@
 name: Budget Gate (local network)
 
 # Measures against a local Stellar network started in the job, so no testnet
-# friendbot or RPC rate limits are needed. Requires the stellar CLI quickstart
-# image or `stellar network` support; adjust the setup step to your runner.
+# friendbot or RPC rate limits are needed. Requires the stellar CLI; this
+# example installs it and registers the `local` network before running.
 on:
   pull_request:
     branches: [ "main" ]
@@ -16,13 +16,22 @@ permissions:
 jobs:
   budget-check:
     runs-on: ubuntu-latest
-    services:
-      stellar:
-        image: stellar/quickstart:latest
-        ports:
-          - 8000:8000
     steps:
+      - name: Start the local network
+        run: docker run -d --name stellar -p 8000:8000 stellar/quickstart:latest --local
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Wait for the local network
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8000/health && break
+            sleep 5
+          done
+      - name: Install the stellar CLI
+        uses: stellar/stellar-cli@v28.1.0
+        with:
+          version: 28.1.0
+      - name: Register the local network
+        run: stellar network add local --rpc-url http://localhost:8000/soroban/rpc --network-passphrase "Standalone Network ; February 2017"
       - name: Deploy contracts and write the fixture
         env:
           NETWORK: local
