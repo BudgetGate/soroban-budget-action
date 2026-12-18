@@ -27,6 +27,29 @@ function isDefaultBranchPush(): boolean {
   return github.context.ref === 'refs/heads/main' || github.context.ref === 'refs/heads/master';
 }
 
+// matchesBranchPattern supports simple glob patterns with '*'.
+function matchesBranchPattern(branch: string, pattern: string): boolean {
+  if (pattern === branch) return true;
+  if (!pattern.includes('*')) return false;
+  const re = new RegExp('^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
+  return re.test(branch);
+}
+
+// shouldSaveBaseline decides whether a baseline is saved on this run.
+function shouldSaveBaseline(saveOn: string[], baselineBranches: string[]): boolean {
+  const eventName = github.context.eventName || 'push';
+  if (!saveOn.includes(eventName)) {
+    core.info(`Not saving a baseline: event "${eventName}" is not in save-on (${saveOn.join(', ')}).`);
+    return false;
+  }
+  const branch = (github.context.ref || '').replace('refs/heads/', '');
+  const ok = baselineBranches.some((p) => matchesBranchPattern(branch, p));
+  if (!ok) {
+    core.info(`Not saving a baseline: branch "${branch}" is not in baseline-branches.`);
+  }
+  return ok;
+}
+
 // parseExecute reads the execute input. Anything but true or false fails the run, so a typo cannot
 // silently turn the check off.
 export function parseExecute(value: string): boolean {
@@ -62,6 +85,11 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
+    const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
+    const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
+    const releaseBaseline = core.getInput('baseline-release');
+    const overrideLabel = core.getInput('override-label');
     const rawComment = core.getInput('comment');
     const commentMode = rawComment && rawComment !== 'default' ? rawComment : 'always';
     if (!['always', 'on-failure', 'on-change', 'never'].includes(commentMode)) {
@@ -108,7 +136,7 @@ export async function run(): Promise<void> {
       await markCommentInProgress(token);
     }
 
-    const baseline = await resolveBaseline(baselinePath, token);
+    const baseline = await resolveBaseline(baselinePath, token, releaseBaseline);
     // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
     try {
       const raw = fs.readFileSync(baseline.path, 'utf8');
@@ -178,6 +206,49 @@ export async function run(): Promise<void> {
     const badgeUrl = hasRegression
       ? `https://img.shields.io/badge/BudgetGate-${failedBadge}-red`
       : 'https://img.shields.io/badge/BudgetGate-Passing-success';
+    // Override label: a trusted maintainer can accept a regression on a pull request.
+    let acceptedOverride = false;
+    let acceptedBy = '';
+    let acceptedAt = '';
+    if (hasRegression && overrideLabel && github.context.payload.pull_request) {
+      try {
+        const octokit = github.getOctokit(token);
+        const { owner, repo } = github.context.repo;
+        const prNumber = github.context.payload.pull_request.number;
+        const prData = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber });
+        const labels = (prData.data.labels || []).map((l: any) => l.name);
+        if (labels.includes(overrideLabel)) {
+          // The regression is accepted only when the latest event adding the label is found and
+          // its actor has write permission or above. Anything uncertain leaves the check failing.
+          const events: any[] = [];
+          for (let page = 1; page <= 30; page++) {
+            const res = await octokit.rest.issues.listEvents({ owner, repo, issue_number: prNumber, per_page: 100, page });
+            const data = res.data || [];
+            events.push(...data);
+            if (data.length < 100) break;
+          }
+          const labeled = events.reverse().find((e: any) => e.event === 'labeled' && e.label?.name === overrideLabel);
+          acceptedBy = labeled?.actor?.login || '';
+          acceptedAt = labeled?.created_at || '';
+          if (!acceptedBy) {
+            core.warning(`Could not find who added the label ${overrideLabel}; not accepting the regression.`);
+          } else {
+            const perm = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: acceptedBy });
+            const level = perm?.data?.permission;
+            if (level === 'admin' || level === 'write' || level === 'maintain') {
+              acceptedOverride = true;
+            } else {
+              core.warning(`Override label added by ${acceptedBy}, who has ${level || 'no'} permission; not accepting the regression.`);
+            }
+          }
+        }
+      } catch (e) {
+        core.warning(`Could not check the override label, so the regression stands: ${e}`);
+      }
+    }
+    const overrideNote = acceptedOverride
+      ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
+      : '';
     const note = baseline.note ? `${baseline.note}\n\n` : '';
     // PR history (#119): read the previous comment's hidden data and append this run.
     let historySection = '';
@@ -215,7 +286,7 @@ export async function run(): Promise<void> {
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
     const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-    const report = `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${historyBlock}\n\n${commentFooter(details)}`;
+    const report = `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
 
     // The job summary shows the report on every run, including where a comment cannot be posted.
     await writeSummary(report);
@@ -281,25 +352,25 @@ export async function run(): Promise<void> {
     } else {
       core.info('Not running in a Pull Request context. Skipping comment generation.');
       // Merged code is the new reference, so the snapshot is saved even after a regression.
-      if (isDefaultBranchPush()) {
-        if (hasRegression && issueOnRegression && token) {
-          const octokit = github.getOctokit(token);
-          const marker = '<!-- budgetgate-regression-issue -->';
-          try {
-            const issues = await octokit.rest.issues.listForRepo({ owner: github.context.repo.owner, repo: github.context.repo.repo, state: 'open', labels: undefined, per_page: 100 });
-            const existing = issues.data.find((i: { body?: string | null }) => i.body?.includes(marker));
-            const body = `${marker}\n### Soroban budget regression on default branch\n\n${report}\n\nCommit: ${github.context.sha}\nRun: ${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/actions/runs/${github.context.runId}`;
-            if (existing) {
-              await octokit.rest.issues.update({ owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: existing.number, body });
-            } else {
-              await octokit.rest.issues.create({ owner: github.context.repo.owner, repo: github.context.repo.repo, title: 'BudgetGate: regression on default branch', body });
-            }
-          } catch (e) {
-            core.warning(`Could not open regression issue: ${e}`);
+      if (isDefaultBranchPush() && hasRegression && issueOnRegression && token) {
+        const octokit = github.getOctokit(token);
+        const marker = '<!-- budgetgate-regression-issue -->';
+        try {
+          const issues = await octokit.rest.issues.listForRepo({ owner: github.context.repo.owner, repo: github.context.repo.repo, state: 'open', labels: undefined, per_page: 100 });
+          const existing = issues.data.find((i: { body?: string | null }) => i.body?.includes(marker));
+          const body = `${marker}\n### Soroban budget regression on default branch\n\n${report}\n\nCommit: ${github.context.sha}\nRun: ${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/actions/runs/${github.context.runId}`;
+          if (existing) {
+            await octokit.rest.issues.update({ owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: existing.number, body });
+          } else {
+            await octokit.rest.issues.create({ owner: github.context.repo.owner, repo: github.context.repo.repo, title: 'BudgetGate: regression on default branch', body });
           }
+        } catch (e) {
+          core.warning(`Could not open regression issue: ${e}`);
         }
+      }
+      if (shouldSaveBaseline(saveOn, baselineBranchList)) {
         await saveBaseline(snapshotPath);
-        if (historyBranch) {
+        if (historyBranch && isDefaultBranchPush()) {
           try {
             await appendToHistory(token, historyBranch, snapshotPath);
           } catch (e) {
@@ -309,9 +380,10 @@ export async function run(): Promise<void> {
       }
     }
 
-    core.setOutput('regression_detected', hasRegression.toString());
+    const regressionFailed = hasRegression && !acceptedOverride;
+    core.setOutput('regression_detected', regressionFailed.toString());
 
-    if (hasRegression) {
+    if (regressionFailed) {
       core.setFailed(execute
         ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
         : 'Resource cost regression detected! Check the PR comment for details.');

@@ -31,7 +31,11 @@ export const BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-export async function resolveBaseline(baselinePath: string, token: string): Promise<Baseline> {
+export async function resolveBaseline(baselinePath: string, token: string, releaseBaseline?: string): Promise<Baseline> {
+  if (releaseBaseline) {
+    const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
+    if (fromRelease) return fromRelease;
+  }
   if (!fs.existsSync(baselinePath)) {
     return resolveCachedBaseline(baselinePath);
   }
@@ -128,3 +132,45 @@ export async function saveBaseline(snapshotPath: string): Promise<void> {
   }
 }
 
+// resolveReleaseBaseline downloads a snapshot attached to a release and uses it as the baseline.
+async function resolveReleaseBaseline(token: string, selector: string): Promise<Baseline | undefined> {
+  try {
+    const octokit = github.getOctokit(token);
+    const { owner, repo } = github.context.repo;
+    const release = selector === 'latest'
+      ? await octokit.rest.repos.getLatestRelease({ owner, repo })
+      : await octokit.rest.repos.getReleaseByTag({ owner, repo, tag: selector });
+    const asset = (release.data.assets || []).find((a: any) => /\.json$/i.test(a.name) && /baseline|snapshot/i.test(a.name));
+    if (!asset) {
+      core.warning(`Release ${release.data.tag_name} has no baseline snapshot asset; falling back to the normal baseline.`);
+      return undefined;
+    }
+    if (asset.size && asset.size > 1_000_000) {
+      core.warning(`Release baseline asset is too large (${asset.size} bytes); falling back to the normal baseline.`);
+      return undefined;
+    }
+    const assetResponse = await octokit.rest.repos.getReleaseAsset({
+      owner,
+      repo,
+      asset_id: asset.id,
+      headers: { accept: 'application/octet-stream' },
+    });
+    const buf = Buffer.isBuffer(assetResponse.data)
+      ? assetResponse.data
+      : Buffer.from(assetResponse.data as any);
+    if (buf.byteLength > 1_000_000) {
+      core.warning('Release baseline asset exceeds the size limit; falling back to the normal baseline.');
+      return undefined;
+    }
+    // Treat the downloaded file as data only: parse it before using it.
+    JSON.parse(buf.toString('utf8'));
+    const outPath = '.budgetgate/release-baseline.json';
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, buf);
+    core.info(`Using the baseline from release ${release.data.tag_name}.`);
+    return { path: outPath, note: `> **Baseline from release ${release.data.tag_name}.**` };
+  } catch (e) {
+    core.warning(`Could not use the release baseline (${selector}): ${e}. Falling back to the normal baseline.`);
+    return undefined;
+  }
+}

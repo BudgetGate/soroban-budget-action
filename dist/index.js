@@ -48861,7 +48861,12 @@ exports.BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-async function resolveBaseline(baselinePath, token) {
+async function resolveBaseline(baselinePath, token, releaseBaseline) {
+    if (releaseBaseline) {
+        const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
+        if (fromRelease)
+            return fromRelease;
+    }
     if (!fs.existsSync(baselinePath)) {
         return resolveCachedBaseline(baselinePath);
     }
@@ -48953,6 +48958,49 @@ async function saveBaseline(snapshotPath) {
     }
     catch (e) {
         core.warning(`Failed to save baseline cache: ${e}`);
+    }
+}
+// resolveReleaseBaseline downloads a snapshot attached to a release and uses it as the baseline.
+async function resolveReleaseBaseline(token, selector) {
+    try {
+        const octokit = github.getOctokit(token);
+        const { owner, repo } = github.context.repo;
+        const release = selector === 'latest'
+            ? await octokit.rest.repos.getLatestRelease({ owner, repo })
+            : await octokit.rest.repos.getReleaseByTag({ owner, repo, tag: selector });
+        const asset = (release.data.assets || []).find((a) => /\.json$/i.test(a.name) && /baseline|snapshot/i.test(a.name));
+        if (!asset) {
+            core.warning(`Release ${release.data.tag_name} has no baseline snapshot asset; falling back to the normal baseline.`);
+            return undefined;
+        }
+        if (asset.size && asset.size > 1000000) {
+            core.warning(`Release baseline asset is too large (${asset.size} bytes); falling back to the normal baseline.`);
+            return undefined;
+        }
+        const assetResponse = await octokit.rest.repos.getReleaseAsset({
+            owner,
+            repo,
+            asset_id: asset.id,
+            headers: { accept: 'application/octet-stream' },
+        });
+        const buf = Buffer.isBuffer(assetResponse.data)
+            ? assetResponse.data
+            : Buffer.from(assetResponse.data);
+        if (buf.byteLength > 1000000) {
+            core.warning('Release baseline asset exceeds the size limit; falling back to the normal baseline.');
+            return undefined;
+        }
+        // Treat the downloaded file as data only: parse it before using it.
+        JSON.parse(buf.toString('utf8'));
+        const outPath = '.budgetgate/release-baseline.json';
+        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        fs.writeFileSync(outPath, buf);
+        core.info(`Using the baseline from release ${release.data.tag_name}.`);
+        return { path: outPath, note: `> **Baseline from release ${release.data.tag_name}.**` };
+    }
+    catch (e) {
+        core.warning(`Could not use the release baseline (${selector}): ${e}. Falling back to the normal baseline.`);
+        return undefined;
     }
 }
 
@@ -49664,6 +49712,29 @@ function isDefaultBranchPush() {
     }
     return github.context.ref === 'refs/heads/main' || github.context.ref === 'refs/heads/master';
 }
+// matchesBranchPattern supports simple glob patterns with '*'.
+function matchesBranchPattern(branch, pattern) {
+    if (pattern === branch)
+        return true;
+    if (!pattern.includes('*'))
+        return false;
+    const re = new RegExp('^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
+    return re.test(branch);
+}
+// shouldSaveBaseline decides whether a baseline is saved on this run.
+function shouldSaveBaseline(saveOn, baselineBranches) {
+    const eventName = github.context.eventName || 'push';
+    if (!saveOn.includes(eventName)) {
+        core.info(`Not saving a baseline: event "${eventName}" is not in save-on (${saveOn.join(', ')}).`);
+        return false;
+    }
+    const branch = (github.context.ref || '').replace('refs/heads/', '');
+    const ok = baselineBranches.some((p) => matchesBranchPattern(branch, p));
+    if (!ok) {
+        core.info(`Not saving a baseline: branch "${branch}" is not in baseline-branches.`);
+    }
+    return ok;
+}
 // parseExecute reads the execute input. Anything but true or false fails the run, so a typo cannot
 // silently turn the check off.
 function parseExecute(value) {
@@ -49696,6 +49767,11 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         let binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
+        const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
+        const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
+        const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
+        const releaseBaseline = core.getInput('baseline-release');
+        const overrideLabel = core.getInput('override-label');
         const rawComment = core.getInput('comment');
         const commentMode = rawComment && rawComment !== 'default' ? rawComment : 'always';
         if (!['always', 'on-failure', 'on-change', 'never'].includes(commentMode)) {
@@ -49740,7 +49816,7 @@ async function run() {
         if (github.context.payload.pull_request && commentMode === 'always') {
             await (0, comment_1.markCommentInProgress)(token);
         }
-        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token);
+        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline);
         // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
         try {
             const raw = fs.readFileSync(baseline.path, 'utf8');
@@ -49804,6 +49880,53 @@ async function run() {
         const badgeUrl = hasRegression
             ? `https://img.shields.io/badge/BudgetGate-${failedBadge}-red`
             : 'https://img.shields.io/badge/BudgetGate-Passing-success';
+        // Override label: a trusted maintainer can accept a regression on a pull request.
+        let acceptedOverride = false;
+        let acceptedBy = '';
+        let acceptedAt = '';
+        if (hasRegression && overrideLabel && github.context.payload.pull_request) {
+            try {
+                const octokit = github.getOctokit(token);
+                const { owner, repo } = github.context.repo;
+                const prNumber = github.context.payload.pull_request.number;
+                const prData = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber });
+                const labels = (prData.data.labels || []).map((l) => l.name);
+                if (labels.includes(overrideLabel)) {
+                    // The regression is accepted only when the latest event adding the label is found and
+                    // its actor has write permission or above. Anything uncertain leaves the check failing.
+                    const events = [];
+                    for (let page = 1; page <= 30; page++) {
+                        const res = await octokit.rest.issues.listEvents({ owner, repo, issue_number: prNumber, per_page: 100, page });
+                        const data = res.data || [];
+                        events.push(...data);
+                        if (data.length < 100)
+                            break;
+                    }
+                    const labeled = events.reverse().find((e) => e.event === 'labeled' && e.label?.name === overrideLabel);
+                    acceptedBy = labeled?.actor?.login || '';
+                    acceptedAt = labeled?.created_at || '';
+                    if (!acceptedBy) {
+                        core.warning(`Could not find who added the label ${overrideLabel}; not accepting the regression.`);
+                    }
+                    else {
+                        const perm = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: acceptedBy });
+                        const level = perm?.data?.permission;
+                        if (level === 'admin' || level === 'write' || level === 'maintain') {
+                            acceptedOverride = true;
+                        }
+                        else {
+                            core.warning(`Override label added by ${acceptedBy}, who has ${level || 'no'} permission; not accepting the regression.`);
+                        }
+                    }
+                }
+            }
+            catch (e) {
+                core.warning(`Could not check the override label, so the regression stands: ${e}`);
+            }
+        }
+        const overrideNote = acceptedOverride
+            ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
+            : '';
         const note = baseline.note ? `${baseline.note}\n\n` : '';
         // PR history (#119): read the previous comment's hidden data and append this run.
         let historySection = '';
@@ -49848,7 +49971,7 @@ async function run() {
         }
         const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
         const details = { commitSha: github.context.sha, coreVersion };
-        const report = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${historyBlock}\n\n${(0, comment_1.commentFooter)(details)}`;
+        const report = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${(0, comment_1.commentFooter)(details)}`;
         // The job summary shows the report on every run, including where a comment cannot be posted.
         await writeSummary(report);
         // Optional Checks API report (#133).
@@ -49917,27 +50040,27 @@ async function run() {
         else {
             core.info('Not running in a Pull Request context. Skipping comment generation.');
             // Merged code is the new reference, so the snapshot is saved even after a regression.
-            if (isDefaultBranchPush()) {
-                if (hasRegression && issueOnRegression && token) {
-                    const octokit = github.getOctokit(token);
-                    const marker = '<!-- budgetgate-regression-issue -->';
-                    try {
-                        const issues = await octokit.rest.issues.listForRepo({ owner: github.context.repo.owner, repo: github.context.repo.repo, state: 'open', labels: undefined, per_page: 100 });
-                        const existing = issues.data.find((i) => i.body?.includes(marker));
-                        const body = `${marker}\n### Soroban budget regression on default branch\n\n${report}\n\nCommit: ${github.context.sha}\nRun: ${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/actions/runs/${github.context.runId}`;
-                        if (existing) {
-                            await octokit.rest.issues.update({ owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: existing.number, body });
-                        }
-                        else {
-                            await octokit.rest.issues.create({ owner: github.context.repo.owner, repo: github.context.repo.repo, title: 'BudgetGate: regression on default branch', body });
-                        }
+            if (isDefaultBranchPush() && hasRegression && issueOnRegression && token) {
+                const octokit = github.getOctokit(token);
+                const marker = '<!-- budgetgate-regression-issue -->';
+                try {
+                    const issues = await octokit.rest.issues.listForRepo({ owner: github.context.repo.owner, repo: github.context.repo.repo, state: 'open', labels: undefined, per_page: 100 });
+                    const existing = issues.data.find((i) => i.body?.includes(marker));
+                    const body = `${marker}\n### Soroban budget regression on default branch\n\n${report}\n\nCommit: ${github.context.sha}\nRun: ${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/actions/runs/${github.context.runId}`;
+                    if (existing) {
+                        await octokit.rest.issues.update({ owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: existing.number, body });
                     }
-                    catch (e) {
-                        core.warning(`Could not open regression issue: ${e}`);
+                    else {
+                        await octokit.rest.issues.create({ owner: github.context.repo.owner, repo: github.context.repo.repo, title: 'BudgetGate: regression on default branch', body });
                     }
                 }
+                catch (e) {
+                    core.warning(`Could not open regression issue: ${e}`);
+                }
+            }
+            if (shouldSaveBaseline(saveOn, baselineBranchList)) {
                 await (0, baseline_1.saveBaseline)(snapshotPath);
-                if (historyBranch) {
+                if (historyBranch && isDefaultBranchPush()) {
                     try {
                         await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
                     }
@@ -49947,8 +50070,9 @@ async function run() {
                 }
             }
         }
-        core.setOutput('regression_detected', hasRegression.toString());
-        if (hasRegression) {
+        const regressionFailed = hasRegression && !acceptedOverride;
+        core.setOutput('regression_detected', regressionFailed.toString());
+        if (regressionFailed) {
             core.setFailed(execute
                 ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
                 : 'Resource cost regression detected! Check the PR comment for details.');

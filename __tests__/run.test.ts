@@ -1,7 +1,9 @@
 import * as fs from 'fs';
+import * as github from '@actions/github';
+import * as core from '@actions/core';
 import { COMMENT_MARKER } from '../src/comment';
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   it('runs the binary successfully and posts a comment with no regression', async () => {
@@ -135,5 +137,190 @@ describe('soroban-budget-action', () => {
     await run();
 
     expect(mockSetFailed).toHaveBeenCalledWith('spawn budget-core ENOENT');
+  });
+
+  describe('baseline saving options', () => {
+    const inputs = (overrides: Record<string, string> = {}) => (name: string) =>
+      ({ 'github-token': 'fake-token', 'baseline-path': 'baseline.json', 'fixture-path': 'fixture.json', 'binary-path': './budget-core', ...overrides } as Record<string, string>)[name] ?? '';
+
+    const event = (ref: string, eventName: string) => {
+      Object.defineProperty(github, 'context', {
+        value: {
+          payload: { repository: { default_branch: 'main' }, before: 'prevsha' },
+          repo: { owner: 'test-owner', repo: 'test-repo' },
+          sha: 'headsha',
+          ref,
+          eventName,
+          serverUrl: 'https://github.com',
+          runId: 987,
+        },
+        writable: true,
+      });
+    };
+
+    it('does not save a baseline when save-on excludes the event', async () => {
+      event('refs/heads/main', 'schedule');
+      mockGetInput.mockImplementation(inputs({ 'save-on': 'push' }));
+      mockExec.mockResolvedValue(0);
+
+      await run();
+
+      expect(mockSaveCache).not.toHaveBeenCalled();
+    });
+
+    it('saves a baseline on a scheduled run when save-on includes schedule', async () => {
+      event('refs/heads/main', 'schedule');
+      mockGetInput.mockImplementation(inputs({ 'save-on': 'push,schedule' }));
+      mockExec.mockImplementation(async () => {
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        return 0;
+      });
+
+      await run();
+
+      expect(mockSaveCache).toHaveBeenCalledWith(['.budgetgate/baseline.json'], 'budgetgate-baseline-headsha', undefined, true);
+    });
+
+    it('saves a baseline on a branch that matches baseline-branches', async () => {
+      event('refs/heads/release/1.2', 'push');
+      mockGetInput.mockImplementation(inputs({ 'baseline-branches': 'main,release/*' }));
+      mockExec.mockImplementation(async () => {
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        return 0;
+      });
+
+      await run();
+
+      expect(mockSaveCache).toHaveBeenCalled();
+    });
+
+    it('does not save a baseline on a branch that does not match baseline-branches', async () => {
+      event('refs/heads/feature/x', 'push');
+      mockGetInput.mockImplementation(inputs({ 'baseline-branches': 'main,release/*' }));
+      mockExec.mockResolvedValue(0);
+
+      await run();
+
+      expect(mockSaveCache).not.toHaveBeenCalled();
+    });
+
+    it('does not save a baseline on a pull request even when save-on and baseline-branches match', async () => {
+      event('refs/pull/123/merge', 'pull_request');
+      Object.defineProperty(github, 'context', {
+        value: { ...(github.context as any), payload: { pull_request: { number: 123, base: { sha: 'basesha' } } } },
+        writable: true,
+      });
+      mockGetInput.mockImplementation(inputs({ 'save-on': 'pull_request', 'baseline-branches': '*' }));
+      mockExec.mockImplementation(async () => {
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        return 0;
+      });
+
+      await run();
+
+      expect(mockSaveCache).not.toHaveBeenCalled();
+    });
+
+    it('uses the snapshot attached to a release as the baseline', async () => {
+      const snapshot = '{"schema_version":"2.0","functions":[{"name":"f"}]}';
+      const getReleaseByTag = jest.fn().mockResolvedValue({
+        data: { tag_name: 'v1.2.0', assets: [{ id: 5, name: 'baseline-snapshot.json', size: snapshot.length }] },
+      });
+      const getReleaseAsset = jest.fn().mockResolvedValue({ data: Buffer.from(snapshot) });
+      (github.getOctokit as jest.Mock).mockReturnValue({
+        paginate: mockPaginate,
+        rest: {
+          issues: { createComment: mockCreateComment, updateComment: mockUpdateComment, listComments: mockListComments },
+          repos: { getReleaseByTag, getReleaseAsset },
+        },
+      });
+      mockGetInput.mockImplementation(inputs({ 'baseline-release': 'v1.2.0' }));
+      mockExec.mockResolvedValue(0);
+
+      await run();
+
+      expect(getReleaseByTag).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo', tag: 'v1.2.0' });
+      expect(getReleaseAsset).toHaveBeenCalledWith({
+        owner: 'test-owner',
+        repo: 'test-repo',
+        asset_id: 5,
+        headers: { accept: 'application/octet-stream' },
+      });
+      const call = mockExec.mock.calls.find((c) => Array.isArray(c[1]) && c[1][0] === '--baseline');
+      expect(call?.[1][1]).toBe('.budgetgate/release-baseline.json');
+      expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
+        body: expect.stringContaining('Baseline from release v1.2.0'),
+      }));
+    });
+
+    const mockOctokitForOverride = (permission: string) => {
+      const getCollaboratorPermissionLevel = jest.fn().mockResolvedValue({ data: { permission } });
+      (github.getOctokit as jest.Mock).mockReturnValue({
+        paginate: mockPaginate,
+        rest: {
+          pulls: { get: jest.fn().mockResolvedValue({ data: { labels: [{ name: 'budget-approved' }] } }) },
+          issues: {
+            createComment: mockCreateComment,
+            updateComment: mockUpdateComment,
+            listComments: mockListComments,
+            listEvents: jest.fn().mockResolvedValue({
+              data: [{ event: 'labeled', label: { name: 'budget-approved' }, actor: { login: 'alice' }, created_at: '2026-12-01T00:00:00Z' }],
+            }),
+          },
+          repos: { getCollaboratorPermissionLevel },
+        },
+      });
+      return getCollaboratorPermissionLevel;
+    };
+
+    it('accepts a regression when a writer adds the override label', async () => {
+      const getPermission = mockOctokitForOverride('write');
+      mockGetInput.mockImplementation(inputs({ 'override-label': 'budget-approved' }));
+      mockExec.mockImplementation(async (cmd, args, options) => {
+        options?.listeners?.stdout?.(Buffer.from('| f | CPUInstructions | 1000 | 2000 | 1000 | 100.00% | 0.00% | ❌ REGRESSION |'));
+        return 1;
+      });
+
+      await run();
+
+      expect(getPermission).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo', username: 'alice' });
+      expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'false');
+      expect(mockSetFailed).not.toHaveBeenCalled();
+      expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
+        body: expect.stringContaining('Accepted via label `budget-approved` by alice'),
+      }));
+    });
+
+    it('does not accept a regression when no event shows who added the override label', async () => {
+      mockOctokitForOverride('write');
+      const octokit = (github.getOctokit as jest.Mock)();
+      octokit.rest.issues.listEvents.mockResolvedValue({ data: [] });
+      mockGetInput.mockImplementation(inputs({ 'override-label': 'budget-approved' }));
+      mockExec.mockImplementation(async (cmd, args, options) => {
+        options?.listeners?.stdout?.(Buffer.from('| f | CPUInstructions | 1000 | 2000 | 1000 | 100.00% | 0.00% | ❌ REGRESSION |'));
+        return 1;
+      });
+
+      await run();
+
+      expect(octokit.rest.repos.getCollaboratorPermissionLevel).not.toHaveBeenCalled();
+      expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+    });
+
+    it('does not accept a regression when a reader adds the override label', async () => {
+      mockOctokitForOverride('read');
+      mockGetInput.mockImplementation(inputs({ 'override-label': 'budget-approved' }));
+      mockExec.mockImplementation(async (cmd, args, options) => {
+        options?.listeners?.stdout?.(Buffer.from('| f | CPUInstructions | 1000 | 2000 | 1000 | 100.00% | 0.00% | ❌ REGRESSION |'));
+        return 1;
+      });
+
+      await run();
+
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not accepting the regression'));
+      expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+    });
   });
 });
