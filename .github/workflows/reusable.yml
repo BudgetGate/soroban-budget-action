@@ -11,6 +11,23 @@ on:
         required: false
         type: string
         default: '0.2.8'
+      baseline-path:
+        required: false
+        type: string
+        default: baseline.json
+      rpc-url:
+        required: false
+        type: string
+        default: ''
+    secrets:
+      github-token:
+        required: false
+      budget-gate-secret-key:
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
 
 jobs:
   budget-check:
@@ -18,7 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run Budget Gate
-        uses: BudgetGate/soroban-budget-action@v0.2.4
+        uses: ./  # replace with BudgetGate/soroban-budget-action@<ref> in a caller
         with:
           fixture-path: ${{ inputs.fixture-path }}
           binary-version: ${{ inputs.binary-version }}
+          baseline-path: ${{ inputs.baseline-path }}
+          rpc-url: ${{ inputs.rpc-url }}
+          github-token: ${{ secrets.github-token || github.token }}
+        env:
+          BUDGET_GATE_SECRET_KEY: ${{ secrets.budget-gate-secret-key }}
