@@ -49294,20 +49294,52 @@ const core_release_1 = __nccwpck_require__(28732);
 // downloadCore downloads the runner's binary from a core release, checks it against the release's
 // SHA256SUMS, caches it and returns its path.
 async function downloadCore(binaryVersion) {
+    let version = binaryVersion;
+    if (version === 'latest') {
+        const https = await Promise.resolve().then(() => __importStar(__nccwpck_require__(65692)));
+        const token = core.getInput('github-token') || process.env.GITHUB_TOKEN || '';
+        const headers = { 'User-Agent': 'soroban-budget-action', 'Accept': 'application/vnd.github+json' };
+        if (token)
+            headers['Authorization'] = `Bearer ${token}`;
+        const tag = await new Promise((resolve, reject) => {
+            https.get('https://api.github.com/repos/BudgetGate/soroban-budget-core/releases/latest', { headers }, (res) => {
+                let body = '';
+                res.on('data', (d) => { body += d; });
+                res.on('end', () => {
+                    if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+                        reject(new Error(`GitHub API request for the latest core release failed with HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
+                        return;
+                    }
+                    try {
+                        const parsed = JSON.parse(body);
+                        if (parsed.tag_name)
+                            resolve(parsed.tag_name.replace(/^v/, ''));
+                        else
+                            reject(new Error('No tag_name in latest release response.'));
+                    }
+                    catch (e) {
+                        reject(e);
+                    }
+                });
+            }).on('error', reject);
+        });
+        version = tag;
+        core.info(`Resolved latest core release: v${version}`);
+    }
     const asset = (0, core_release_1.coreAsset)(os.platform(), os.arch());
-    core.info(`Downloading soroban-budget-core v${binaryVersion} (${asset})...`);
-    const release = `${core_release_1.CORE_RELEASES}/v${binaryVersion}`;
+    core.info(`Downloading soroban-budget-core v${version} (${asset})...`);
+    const release = `${core_release_1.CORE_RELEASES}/v${version}`;
     // SHA256SUMS lists every binary in the release, so an older release without this platform's
     // binary fails here with a clear message instead of a 404.
     const sums = fs.readFileSync(await tc.downloadTool(`${release}/SHA256SUMS`), 'utf8');
     if (!sums.split('\n').some((line) => line.trim().split(/\s+/)[1] === asset)) {
-        throw new Error(`soroban-budget-core v${binaryVersion} has no ${asset}: releases up to v0.2.1 only include budget-core-linux-amd64. Use a newer binary-version, a Linux x64 runner, or binary-path.`);
+        throw new Error(`soroban-budget-core v${version} has no ${asset}: releases up to v0.2.1 only include budget-core-linux-amd64. Use a newer binary-version, a Linux x64 runner, or binary-path.`);
     }
     const downloadPath = await tc.downloadTool(`${release}/${asset}`);
     (0, core_release_1.verifyChecksum)(downloadPath, sums, asset);
     core.info(`Checksum of ${asset} matches the release's SHA256SUMS.`);
     const binaryName = asset.endsWith('.exe') ? 'budget-core.exe' : 'budget-core';
-    const cachedPath = await tc.cacheFile(downloadPath, binaryName, 'soroban-budget-core', binaryVersion);
+    const cachedPath = await tc.cacheFile(downloadPath, binaryName, 'soroban-budget-core', version);
     const binaryPath = path.join(cachedPath, binaryName);
     if (os.platform() !== 'win32') {
         await exec.exec('chmod', ['+x', binaryPath]);
@@ -49634,7 +49666,7 @@ async function run() {
             core.setSecret(rpcUrl);
         }
         let binaryPath = core.getInput('binary-path');
-        const binaryVersion = core.getInput('binary-version');
+        let binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
         const regressionLabel = core.getInput('regression-label');
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
@@ -49643,6 +49675,7 @@ async function run() {
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
         }
+        // Default binary-version comes from action.yml (0.2.8, the tested core).
         // Download binary if version is specified
         const useRelease = Boolean(binaryVersion && !binaryPath);
         if (useRelease) {

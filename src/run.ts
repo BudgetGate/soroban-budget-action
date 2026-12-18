@@ -60,7 +60,7 @@ export async function run(): Promise<void> {
       core.setSecret(rpcUrl);
     }
     let binaryPath = core.getInput('binary-path');
-    const binaryVersion = core.getInput('binary-version');
+    let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
     const regressionLabel = core.getInput('regression-label');
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
@@ -70,6 +70,7 @@ export async function run(): Promise<void> {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
 
+    // Default binary-version comes from action.yml (0.2.8, the tested core).
     // Download binary if version is specified
     const useRelease = Boolean(binaryVersion && !binaryPath);
     if (useRelease) {
