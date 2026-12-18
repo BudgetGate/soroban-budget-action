@@ -1,5 +1,6 @@
 import * as cache from '@actions/cache';
 import * as core from '@actions/core';
+import * as exec from '@actions/exec';
 import * as github from '@actions/github';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -30,7 +31,11 @@ export const BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-export async function resolveBaseline(baselinePath: string, token: string): Promise<Baseline> {
+export async function resolveBaseline(baselinePath: string, token: string, releaseBaseline?: string): Promise<Baseline> {
+  if (releaseBaseline) {
+    const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
+    if (fromRelease) return fromRelease;
+  }
   if (!fs.existsSync(baselinePath)) {
     return resolveCachedBaseline(baselinePath);
   }
@@ -66,7 +71,23 @@ export async function resolveBaseline(baselinePath: string, token: string): Prom
 // baseline with a visible note.
 async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
   const pr = github.context.payload.pull_request;
-  const baseSha: string = pr?.base?.sha ?? github.context.payload.before ?? '';
+  const eventBaseSha: string = pr?.base?.sha ?? github.context.payload.before ?? '';
+  // When the run checks out a merge commit, its second parent is the base commit that was actually
+  // compared. Prefer it when it is available, so a base branch that moved after the event does not
+  // skew the report. Without that history, keep the event's base commit.
+  let baseSha = eventBaseSha;
+  try {
+    const out = await exec.getExecOutput('git', ['rev-parse', 'HEAD^1'], { ignoreReturnCode: true, silent: true });
+    const mergeBase = (out.stdout || '').trim();
+    if (out.exitCode === 0 && mergeBase) {
+      if (mergeBase !== eventBaseSha && eventBaseSha) {
+        core.info(`Base commit from the checked-out merge commit (${mergeBase.substring(0, 7)}) differs from the one in the event (${eventBaseSha.substring(0, 7)}); using the checked-out one.`);
+      }
+      baseSha = mergeBase;
+    }
+  } catch (e) {
+    core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
+  }
   const exactKey = `${BASELINE_CACHE_PREFIX}${baseSha}`;
   try {
     const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
@@ -108,5 +129,48 @@ export async function saveBaseline(snapshotPath: string): Promise<void> {
     core.info(`Saved baseline to cache entry ${key} (id ${cacheId}).`);
   } catch (e) {
     core.warning(`Failed to save baseline cache: ${e}`);
+  }
+}
+
+// resolveReleaseBaseline downloads a snapshot attached to a release and uses it as the baseline.
+async function resolveReleaseBaseline(token: string, selector: string): Promise<Baseline | undefined> {
+  try {
+    const octokit = github.getOctokit(token);
+    const { owner, repo } = github.context.repo;
+    const release = selector === 'latest'
+      ? await octokit.rest.repos.getLatestRelease({ owner, repo })
+      : await octokit.rest.repos.getReleaseByTag({ owner, repo, tag: selector });
+    const asset = (release.data.assets || []).find((a: any) => /\.json$/i.test(a.name) && /baseline|snapshot/i.test(a.name));
+    if (!asset) {
+      core.warning(`Release ${release.data.tag_name} has no baseline snapshot asset; falling back to the normal baseline.`);
+      return undefined;
+    }
+    if (asset.size && asset.size > 1_000_000) {
+      core.warning(`Release baseline asset is too large (${asset.size} bytes); falling back to the normal baseline.`);
+      return undefined;
+    }
+    const assetResponse = await octokit.rest.repos.getReleaseAsset({
+      owner,
+      repo,
+      asset_id: asset.id,
+      headers: { accept: 'application/octet-stream' },
+    });
+    const buf = Buffer.isBuffer(assetResponse.data)
+      ? assetResponse.data
+      : Buffer.from(assetResponse.data as any);
+    if (buf.byteLength > 1_000_000) {
+      core.warning('Release baseline asset exceeds the size limit; falling back to the normal baseline.');
+      return undefined;
+    }
+    // Treat the downloaded file as data only: parse it before using it.
+    JSON.parse(buf.toString('utf8'));
+    const outPath = '.budgetgate/release-baseline.json';
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, buf);
+    core.info(`Using the baseline from release ${release.data.tag_name}.`);
+    return { path: outPath, note: `> **Baseline from release ${release.data.tag_name}.**` };
+  } catch (e) {
+    core.warning(`Could not use the release baseline (${selector}): ${e}. Falling back to the normal baseline.`);
+    return undefined;
   }
 }

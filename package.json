@@ -6,7 +6,8 @@
   "scripts": {
     "test": "jest",
     "lint": "oxlint --deny-warnings",
-    "build": "ncc build src/index.ts -o dist --license licenses.txt"
+    "build": "ncc build src/index.ts -o dist --license licenses.txt",
+    "local": "tsc && node scripts/run-local.mjs"
   },
   "repository": {
     "type": "git",
@@ -28,11 +29,11 @@
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.11",
-    "@vercel/ncc": "^0.45.0",
+    "@types/node": "^26.6.12",
+    "@vercel/ncc": "^0.45.1",
     "esbuild": "^0.28.2",
     "jest": "^30.4.2",
-    "oxlint": "^1.96.0",
+    "oxlint": "^1.97.0",
     "ts-jest": "^29.4.12",
     "typescript": "^5.9.3"
   },

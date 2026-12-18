@@ -9,33 +9,55 @@ import { CORE_RELEASES, coreAsset, verifyChecksum } from './core-release';
 const TOOL_NAME = 'soroban-budget-core';
 
 // downloadCore downloads the runner's binary from a core release, checks it against the release's
-// SHA256SUMS, caches it and returns its path. A copy already in the tool cache is reused when its
-// checksum still matches; a corrupt copy is replaced with a warning.
+// SHA256SUMS, caches it and returns its path.
 export async function downloadCore(
   binaryVersion: string,
   options: { verifyAttestation?: boolean; githubToken?: string } = {},
 ): Promise<string> {
-  const asset = coreAsset(os.platform(), os.arch());
-  core.info(`Preparing soroban-budget-core v${binaryVersion} (${asset})...`);
-  const release = `${CORE_RELEASES}/v${binaryVersion}`;
-  // SHA256SUMS lists every binary in the release, so an older release without this platform's
-  // binary fails here with a clear message instead of a 404. It is also the trusted source of
-  // the checksum, since it comes from the same release as the binary.
-  const sumsPath = await tc.downloadTool(`${release}/SHA256SUMS`);
-  const sums = fs.readFileSync(sumsPath, 'utf8');
-  if (!sums.split('\n').some((line) => line.trim().split(/\s+/)[1] === asset)) {
-    throw new Error(`soroban-budget-core v${binaryVersion} has no ${asset}: releases up to v0.2.1 only include budget-core-linux-amd64. Use a newer binary-version, a Linux x64 runner, or binary-path.`);
+  let version = binaryVersion;
+  if (version === 'latest') {
+    const https = await import('https');
+    const token = core.getInput('github-token') || process.env.GITHUB_TOKEN || '';
+    const headers: Record<string, string> = { 'User-Agent': 'soroban-budget-action', 'Accept': 'application/vnd.github+json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const tag = await new Promise<string>((resolve, reject) => {
+      https.get('https://api.github.com/repos/BudgetGate/soroban-budget-core/releases/latest', { headers }, (res) => {
+        let body = '';
+        res.on('data', (d) => { body += d; });
+        res.on('end', () => {
+          if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+            reject(new Error(`GitHub API request for the latest core release failed with HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
+            return;
+          }
+          try {
+            const parsed = JSON.parse(body) as { tag_name?: string };
+            if (parsed.tag_name) resolve(parsed.tag_name.replace(/^v/, ''));
+            else reject(new Error('No tag_name in latest release response.'));
+          } catch (e) { reject(e); }
+        });
+      }).on('error', reject);
+    });
+    version = tag;
+    core.info(`Resolved latest core release: v${version}`);
   }
-
+  const asset = coreAsset(os.platform(), os.arch());
+  core.info(`Downloading soroban-budget-core v${version} (${asset})...`);
+  const release = `${CORE_RELEASES}/v${version}`;
+  // SHA256SUMS lists every binary in the release, so an older release without this platform's
+  // binary fails here with a clear message instead of a 404.
+  const sums = fs.readFileSync(await tc.downloadTool(`${release}/SHA256SUMS`), 'utf8');
+  if (!sums.split('\n').some((line) => line.trim().split(/\s+/)[1] === asset)) {
+    throw new Error(`soroban-budget-core v${version} has no ${asset}: releases up to v0.2.1 only include budget-core-linux-amd64. Use a newer binary-version, a Linux x64 runner, or binary-path.`);
+  }
   const binaryName = asset.endsWith('.exe') ? 'budget-core.exe' : 'budget-core';
 
   // Reuse a cached copy when it is still intact.
-  const cachedDir = tc.find(TOOL_NAME, binaryVersion, os.arch());
+  const cachedDir = tc.find(TOOL_NAME, version, os.arch());
   if (cachedDir) {
     const cachedPath = path.join(cachedDir, binaryName);
     try {
       verifyChecksum(cachedPath, sums, asset);
-      core.info(`Using cached soroban-budget-core v${binaryVersion}.`);
+      core.info(`Using cached soroban-budget-core v${version}.`);
       if (options.verifyAttestation) {
         await verifyAttestation(cachedPath, options.githubToken);
       }
@@ -48,12 +70,11 @@ export async function downloadCore(
     }
   }
 
-  core.info(`Downloading soroban-budget-core v${binaryVersion} (${asset})...`);
   const downloadPath = await tc.downloadTool(`${release}/${asset}`);
   verifyChecksum(downloadPath, sums, asset);
   core.info(`Checksum of ${asset} matches the release's SHA256SUMS.`);
 
-  const storedPath = await tc.cacheFile(downloadPath, binaryName, TOOL_NAME, binaryVersion);
+  const storedPath = await tc.cacheFile(downloadPath, binaryName, TOOL_NAME, version);
   const binaryPath = path.join(storedPath, binaryName);
 
   if (os.platform() !== 'win32') {
@@ -64,13 +85,10 @@ export async function downloadCore(
     await verifyAttestation(binaryPath, options.githubToken);
   }
 
-  core.info(`Downloaded soroban-budget-core v${binaryVersion}.`);
+  core.info(`Downloaded soroban-budget-core v${version}.`);
   return binaryPath;
 }
 
-// verifyAttestation checks that the binary was built by core's release workflow using the GitHub
-// CLI. A missing CLI or a failed check raises a clear error; the token is passed through the
-// environment so it never appears on the command line.
 export async function verifyAttestation(binaryPath: string, token?: string): Promise<void> {
   const repo = 'BudgetGate/soroban-budget-core';
   const env = { ...process.env };
@@ -92,5 +110,3 @@ export async function verifyAttestation(binaryPath: string, token?: string): Pro
   }
   core.info(`Build provenance verified for ${binaryPath}.`);
 }
-
-// Aliases for callers/tests that use other names.
