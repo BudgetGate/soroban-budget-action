@@ -291,6 +291,23 @@ describe('soroban-budget-action', () => {
       }));
     });
 
+    it('does not accept a regression when no event shows who added the override label', async () => {
+      mockOctokitForOverride('write');
+      const octokit = (github.getOctokit as jest.Mock)();
+      octokit.rest.issues.listEvents.mockResolvedValue({ data: [] });
+      mockGetInput.mockImplementation(inputs({ 'override-label': 'budget-approved' }));
+      mockExec.mockImplementation(async (cmd, args, options) => {
+        options?.listeners?.stdout?.(Buffer.from('| f | CPUInstructions | 1000 | 2000 | 1000 | 100.00% | 0.00% | ❌ REGRESSION |'));
+        return 1;
+      });
+
+      await run();
+
+      expect(octokit.rest.repos.getCollaboratorPermissionLevel).not.toHaveBeenCalled();
+      expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+    });
+
     it('does not accept a regression when a reader adds the override label', async () => {
       mockOctokitForOverride('read');
       mockGetInput.mockImplementation(inputs({ 'override-label': 'budget-approved' }));

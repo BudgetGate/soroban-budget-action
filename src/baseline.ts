@@ -1,5 +1,6 @@
 import * as cache from '@actions/cache';
 import * as core from '@actions/core';
+import * as exec from '@actions/exec';
 import * as github from '@actions/github';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -70,7 +71,23 @@ export async function resolveBaseline(baselinePath: string, token: string, relea
 // baseline with a visible note.
 async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
   const pr = github.context.payload.pull_request;
-  const baseSha: string = pr?.base?.sha ?? github.context.payload.before ?? '';
+  const eventBaseSha: string = pr?.base?.sha ?? github.context.payload.before ?? '';
+  // When the run checks out a merge commit, its second parent is the base commit that was actually
+  // compared. Prefer it when it is available, so a base branch that moved after the event does not
+  // skew the report. Without that history, keep the event's base commit.
+  let baseSha = eventBaseSha;
+  try {
+    const out = await exec.getExecOutput('git', ['rev-parse', 'HEAD^1'], { ignoreReturnCode: true, silent: true });
+    const mergeBase = (out.stdout || '').trim();
+    if (out.exitCode === 0 && mergeBase) {
+      if (mergeBase !== eventBaseSha && eventBaseSha) {
+        core.info(`Base commit from the checked-out merge commit (${mergeBase.substring(0, 7)}) differs from the one in the event (${eventBaseSha.substring(0, 7)}); using the checked-out one.`);
+      }
+      baseSha = mergeBase;
+    }
+  } catch (e) {
+    core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
+  }
   const exactKey = `${BASELINE_CACHE_PREFIX}${baseSha}`;
   try {
     const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
