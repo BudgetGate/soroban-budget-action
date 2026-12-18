@@ -42,6 +42,11 @@ OUT=budget/fixture.json
       GITHUB_ENV: '',
     };
 
+    // The stub's `contract build` writes nothing, and the script checks that each wasm exists.
+    const wasm = path.join(process.cwd(), 'target', 'wasm32v1-none', 'release', 'my.wasm');
+    fs.mkdirSync(path.dirname(wasm), { recursive: true });
+    fs.writeFileSync(wasm, '');
+
     execFileSync('bash', [script], { cwd: process.cwd(), env, stdio: 'pipe' });
 
     const calls = fs.readFileSync(log, 'utf8').trim().split('\n');

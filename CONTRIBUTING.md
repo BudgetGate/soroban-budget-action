@@ -37,6 +37,10 @@ CI rebuilds `dist/` and fails if any file in it is changed, added or missing com
 - **Strict TypeScript.** No `any` without a comment saying why.
 - **Dependencies:** check whether an existing `@actions/*` package already does the job before adding one, and say why in the PR.
 
+## Weekly core canary
+
+The `core-canary.yml` workflow builds `soroban-budget-core` from `main` every Monday and runs this Action against its fixtures on testnet. It never blocks pull requests. When it fails, check the run log: a core build failure points at core, an Action exit code 1 points at a regression in core or the Action, and exit code 2 points at wiring. Fix on `main` of the affected repo and re-run the workflow.
+
 ## Malware scan
 
 Every PR is scanned with ClamAV, dependencies included. `python3 .github/scripts/check_files.py` also rejects what a virus scanner can miss:
