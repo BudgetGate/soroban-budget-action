@@ -24,14 +24,25 @@ inputs:
     description: 'Path to a budget-core binary (defaults to ./budget-core); wins over binary-version; on a pull request it must not be committed'
     required: false
   binary-version:
-    description: 'soroban-budget-core release to download, e.g. 0.2.8; picks the runner''s binary (Linux, macOS or Windows, x64 or arm64; core v0.2.1 and earlier only ship Linux x64) and checks it against the release SHA256SUMS'
+    description: 'soroban-budget-core release to download, e.g. 0.2.8; picks the runner''s binary (Linux, macOS or Windows, x64 or arm64; core v0.2.1 and earlier only ship Linux x64) and checks it against the release SHA256SUMS. Use "latest" to resolve the newest release through the GitHub API (authenticated via github-token). Defaults to the tested 0.2.8.'
     required: false
+    default: '0.2.8'
   execute:
     description: 'true to have core submit each fixture call after measuring it and fail when one fails on the network (needs core 0.2.6 or later, fixture-path and the source account''s secret key in the BUDGET_GATE_SECRET_KEY environment variable). Changes ledger state: use it with contracts deployed for the run'
     required: false
     default: 'false'
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
+    required: false
+  regression-label:
+    description: 'Label added to a pull request on a regression and removed when it passes. Off when empty'
+    required: false
+  issue-on-regression:
+    description: 'true to open or update an issue on a regression during a default-branch push'
+    required: false
+    default: 'false'
+  check-name:
+    description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
 
 outputs:

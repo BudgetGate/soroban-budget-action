@@ -28,6 +28,11 @@ CALLS=(
   # "set_memo token set_memo --memo 'paid in full'"
   # "transfer_from_alice token transfer --from {alice} --to {ADDRESS} --amount 10"
 )
+# Setup calls run before measuring, to put state in place (deposits, mints, ...). One per line:
+# contract name, function, then arguments, as for `stellar contract invoke`.
+SETUP_CALLS=(
+  # "vault deposit --from {ADDRESS} --amount 10"
+)
 # Extra accounts, one name per line, for calls that need authorization from an account other
 # than the transaction's source. Each gets a throwaway key funded by friendbot. The account must
 # exist: simulating authorization by a missing account skips the signature check and reports far
@@ -41,8 +46,23 @@ ACCOUNTS=(
 # or JSON ('Budget Gate', '[1, 2, 3]').
 OUT=budget/fixture.json
 
-network=testnet
+# Network to measure against (testnet, mainnet, futurenet, or a custom name). Override with NETWORK=...
+network="${NETWORK:-testnet}"
+# Optional RPC URL for a custom network (passed to the stellar CLI when set).
+rpc_url="${RPC_URL:-}"
+# Stellar CLI arguments for the selected network; an explicit RPC URL is used when set.
+network_args=(--network "$network")
+if [ -n "$rpc_url" ]; then
+  network_args+=(--rpc-url "$rpc_url")
+fi
 key=budget-gate-run
+
+# Optional file that defines CONTRACTS, CALLS, ACCOUNTS and SETUP_CALLS as bash arrays.
+# CONFIG_FILE is sourced as shell code, so only point it at a file you trust.
+if [ -n "${CONFIG_FILE:-}" ]; then
+  # shellcheck source=/dev/null
+  source "$CONFIG_FILE"
+fi
 
 # ---------- validation (#160) ----------
 # Collect every known name (contracts + accounts) so placeholders can be checked.
@@ -121,6 +141,9 @@ done
 for entry in "${CALLS[@]}"; do
   check_placeholders "$entry" "CALLS"
 done
+for entry in ${SETUP_CALLS[@]+"${SETUP_CALLS[@]}"}; do
+  check_placeholders "$entry" "SETUP_CALLS"
+done
 
 if [ "${#errors[@]}" -gt 0 ]; then
   echo "build-fixture.sh: problems found before deploying:" >&2
@@ -192,7 +215,7 @@ salt_for_slice() {
   local salt id
   while :; do
     salt="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
-    id="$(stellar contract id wasm --salt "$salt" --source-account "$key" --network "$network")"
+    id="$(stellar contract id wasm --salt "$salt" --source-account "$key" "${network_args[@]}")"
     if (( $(id_prefix "$id") * $2 / 128 == $1 )); then
       printf '%s %s' "$salt" "$id"
       return 0
@@ -208,8 +231,8 @@ deploy() {
   local wasm="$1" salt="$2" id="$3" attempt
   shift 3
   for attempt in 1 2 3; do
-    stellar contract deploy --wasm "$wasm" --salt "$salt" --source "$key" --network "$network" -- "$@" >/dev/null && return 0
-    if stellar contract fetch --id "$id" --network "$network" --out-file /dev/null 2>/dev/null; then
+    stellar contract deploy --wasm "$wasm" --salt "$salt" --source "$key" "${network_args[@]}" -- "$@" >/dev/null && return 0
+    if stellar contract fetch --id "$id" "${network_args[@]}" --out-file /dev/null 2>/dev/null; then
       echo "Contract $id exists; an earlier attempt created it." >&2
       return 0
     fi
@@ -220,7 +243,7 @@ deploy() {
 }
 
 account_exists() {
-  stellar ledger entry fetch account --account "$1" --network "$network" | grep -q '"entries":\[{'
+  stellar ledger entry fetch account --account "$1" "${network_args[@]}" | grep -q '"entries":\[{'
 }
 
 # Creates account $1 with 10 XLM paid by the run's account. A create that timed out after it
@@ -228,7 +251,7 @@ account_exists() {
 create_account() {
   local attempt
   for attempt in 1 2 3; do
-    stellar tx new create-account --source-account "$key" --destination "$1" --starting-balance 100000000 --network "$network" >/dev/null && return 0
+    stellar tx new create-account --source-account "$key" --destination "$1" --starting-balance 100000000 "${network_args[@]}" >/dev/null && return 0
     account_exists "$1" && return 0
     echo "Attempt $attempt of creating account $1 failed." >&2
     [ "$attempt" -lt 3 ] && sleep 15
@@ -243,10 +266,10 @@ if [ -n "${BUDGET_GATE_SECRET_KEY:-}" ]; then
   printf '%s\n' "$BUDGET_GATE_SECRET_KEY" | stellar keys add "$key" --secret-key --overwrite >/dev/null
   if ! account_exists "$key"; then
     echo "The BUDGET_GATE_SECRET_KEY account does not exist (testnet reset?); funding it with friendbot." >&2
-    retry stellar keys fund "$key" --network "$network"
+    retry stellar keys fund "$key" "${network_args[@]}"
   fi
 else
-  retry stellar keys generate "$key" --network "$network" --fund --overwrite
+  retry stellar keys generate "$key" "${network_args[@]}" --fund --overwrite
 fi
 address="$(stellar keys address "$key")"
 # For the Action's `execute` input, core signs the measured calls with this run's key. A throwaway
@@ -263,7 +286,7 @@ for account in ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; do
     stellar keys generate "$key-$account" --overwrite
     create_account "$(stellar keys address "$key-$account")"
   else
-    retry stellar keys generate "$key-$account" --network "$network" --fund --overwrite
+    retry stellar keys generate "$key-$account" "${network_args[@]}" --fund --overwrite
   fi
   names+=("$account")
   ids+=("$(stellar keys address "$key-$account")")
@@ -347,7 +370,16 @@ done
 
 # Fixture calls are simulated, not submitted, so they all see the storage the contracts have
 # right after deployment. To measure with state in place, submit setup calls here, for example:
-# retry stellar contract invoke --id "$(id_of vault)" --source "$key" --network "$network" -- deposit --from "$address" --amount 5
+# retry stellar contract invoke --id "$(id_of vault)" --source "$key" "${network_args[@]}" -- deposit --from "$address" --amount 5
+
+# Run setup calls to put state in place before measuring.
+for setup in ${SETUP_CALLS[@]+"${SETUP_CALLS[@]}"}; do
+  split_words "$(fill "$setup")"
+  # First word is the contract name.
+  contract_name="${words[0]}"
+  id="$(id_of "$contract_name")"
+  retry stellar contract invoke --id "$id" --source "$key" "${network_args[@]}" -- "${words[@]:1}"
+done
 
 entries=()
 reported=" "
@@ -359,7 +391,7 @@ for call in "${CALLS[@]}"; do
   esac
   reported+="$name "
   id="$(id_of "${words[1]}")"
-  xdr="$(retry stellar contract invoke --id "$id" --source "$key" --network "$network" --build-only -- "${words[@]:2}")"
+  xdr="$(retry stellar contract invoke --id "$id" --source "$key" "${network_args[@]}" --build-only -- "${words[@]:2}")"
   # jq escapes the values, so a name with a quote or backslash still gives valid JSON.
   entries+=("$(jq -cn --arg name "$name" --arg xdr "$xdr" '{name: $name, fixture_id: $name, xdr: $xdr}')")
 done

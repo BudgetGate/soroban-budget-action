@@ -1,5 +1,6 @@
 module.exports = {
   preset: 'ts-jest',
+  globals: { 'ts-jest': { isolatedModules: true } },
   testEnvironment: 'node',
   testMatch: ['**/__tests__/**/*.test.ts'],
   setupFilesAfterEnv: ['<rootDir>/__tests__/helpers/setup.ts'],

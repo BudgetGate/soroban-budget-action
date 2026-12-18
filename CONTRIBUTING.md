@@ -62,3 +62,11 @@ A passing scan is not proof that a change is safe, so reviewers still read every
 ## Lint rules
 
 `.oxlintrc.json` turns two rules off for `__tests__/` only: `no-import-assign`, because the tests replace `@actions/core.summary` and `@actions/github.context` with `Object.defineProperty` to mock them, and `jest/no-conditional-expect`, because table-driven tests assert different outcomes per row. Both stay on for `src/`.
+
+## Running the Action locally
+
+Use `node scripts/run-local.mjs` to execute the Action against the committed
+`dist/index.js` bundle on a sample pull-request or push event. The script
+defaults to `sample-events/pull_request.json`; pass `--push` to use the push
+event instead. Override inputs with `--input key=value`. No build step is
+required because the bundle is checked in.

@@ -147,7 +147,7 @@ old report` }]);
       comment_id: 42,
       body: expect.stringContaining('**The latest run failed:**'),
     });
-    const body: string = mockUpdateComment.mock.calls[0][0].body;
+    const body: string = mockUpdateComment.mock.calls[mockUpdateComment.mock.calls.length - 1][0].body;
     expect(body).not.toContain('old report');
     expect(body).not.toContain('Passing');
     expect(mockCreateComment).not.toHaveBeenCalled();
