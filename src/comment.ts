@@ -150,5 +150,6 @@ export function renderPrHistory(entries: PrHistoryEntry[]): string {
 export function failedRunComment(exitCode: number, details?: CommentDetails): string {
   const { serverUrl, repo, runId } = github.context;
   const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-  return `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.\n\n${commentFooter(details)}`;
+  const hint = exitCode === 2 ? '\n\n**Hint:** core exited with code 2, which usually means a usage or configuration error (bad fixture, RPC URL, or baseline). Check the workflow run log for the exact message.\n' : '';
+  return `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.${hint}\n\n${commentFooter(details)}`;
 }

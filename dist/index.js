@@ -49194,7 +49194,8 @@ function renderPrHistory(entries) {
 function failedRunComment(exitCode, details) {
     const { serverUrl, repo, runId } = github.context;
     const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-    return `${exports.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.\n\n${commentFooter(details)}`;
+    const hint = exitCode === 2 ? '\n\n**Hint:** core exited with code 2, which usually means a usage or configuration error (bad fixture, RPC URL, or baseline). Check the workflow run log for the exact message.\n' : '';
+    return `${exports.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.${hint}\n\n${commentFooter(details)}`;
 }
 
 
@@ -49689,6 +49690,7 @@ const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
 const exec = __importStar(__nccwpck_require__(95236));
 const fs = __importStar(__nccwpck_require__(79896));
+const path = __importStar(__nccwpck_require__(16928));
 const baseline_1 = __nccwpck_require__(89860);
 const comment_1 = __nccwpck_require__(62246);
 const committed_files_1 = __nccwpck_require__(39679);
@@ -49781,6 +49783,15 @@ async function run() {
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const workingDirectory = core.getInput('working-directory');
+        if (workingDirectory) {
+            const resolved = path.resolve(workingDirectory);
+            if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+                throw new Error(`working-directory does not exist: ${resolved}`);
+            }
+            process.chdir(resolved);
+            core.info(`Working directory: ${resolved}`);
+        }
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
         }
