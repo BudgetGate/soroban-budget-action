@@ -16,14 +16,14 @@ set -euo pipefail
 # its constructor arguments, if it has a constructor. Contracts are deployed in this order, so a
 # constructor can take the ID of a contract listed above it.
 CONTRACTS=(
-  "my_contract target/wasm32v1-none/release/my_contract.wasm"
+  "hello target/wasm32v1-none/release/hello.wasm"
   # "token target/wasm32v1-none/release/token.wasm --admin {ADDRESS} --decimal 7"
   # "pool target/wasm32v1-none/release/pool.wasm --token {token}"
 )
 # One call per line: the name it is reported under (unique; the baseline is matched by it), the
 # contract's name from CONTRACTS, the function, then its arguments as for `stellar contract invoke`.
 CALLS=(
-  "increment my_contract increment"
+  "increment hello increment --count 1"
   # "transfer token transfer --from {ADDRESS} --to {ADDRESS} --amount 10"
   # "set_memo token set_memo --memo 'paid in full'"
   # "transfer_from_alice token transfer --from {alice} --to {ADDRESS} --amount 10"
