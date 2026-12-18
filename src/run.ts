@@ -39,6 +39,11 @@ export function parseExecute(value: string): boolean {
   throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
 }
 
+export function isTruthy(value: string): boolean {
+  const v = (value ?? '').trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+}
+
 export async function run(): Promise<void> {
   try {
     const token = core.getInput('github-token');

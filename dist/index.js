@@ -48864,12 +48864,14 @@ async function resolveBaseline(baselinePath, token) {
         return resolveCachedBaseline(baselinePath);
     }
     const pr = github.context.payload.pull_request;
-    const tracked = pr ? await (0, committed_files_1.trackedPath)(baselinePath) : undefined;
-    if (!pr || !tracked) {
+    const mergeGroup = github.context.payload.merge_group;
+    const hasPrContext = Boolean(pr || mergeGroup);
+    const tracked = hasPrContext ? await (0, committed_files_1.trackedPath)(baselinePath) : undefined;
+    if (!hasPrContext || !tracked) {
         core.info(`Using baseline file ${baselinePath}.`);
         return { path: baselinePath };
     }
-    const baseSha = pr.base?.sha ?? '';
+    const baseSha = (pr?.base?.sha ?? mergeGroup?.base_sha ?? mergeGroup?.base_commit?.sha ?? '');
     const baseCopy = baseSha ? await (0, committed_files_1.fileAtCommit)(token, tracked, baseSha) : undefined;
     if (baseCopy !== undefined) {
         fs.mkdirSync(path.dirname(exports.BASE_BASELINE_PATH), { recursive: true });
@@ -48892,7 +48894,8 @@ async function resolveBaseline(baselinePath, token) {
 // baseline with a visible note.
 async function resolveCachedBaseline(baselinePath) {
     const pr = github.context.payload.pull_request;
-    const baseSha = pr?.base?.sha ?? github.context.payload.before ?? '';
+    const mergeGroup = github.context.payload.merge_group;
+    const baseSha = (pr?.base?.sha ?? mergeGroup?.base_sha ?? mergeGroup?.base_commit?.sha ?? github.context.payload.before ?? '');
     const exactKey = `${exports.BASELINE_CACHE_PREFIX}${baseSha}`;
     try {
         const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [exports.BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
@@ -48979,16 +48982,43 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.COMMENT_MARKER = void 0;
+exports.reportMarker = exports.markerForComment = exports.markerFor = exports.COMMENT_MARKER = void 0;
+exports.sanitizeCommentId = sanitizeCommentId;
+exports.validateCommentId = validateCommentId;
+exports.commentMarker = commentMarker;
 exports.upsertReportComment = upsertReportComment;
 exports.failedRunComment = failedRunComment;
+exports.reportBody = reportBody;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
 // Hidden marker that identifies the Budget Gate report comment on a PR.
+// Without a comment id this is exactly the marker used by earlier versions, so
+// existing comments keep being updated. With an id, each id gets its own marker.
 exports.COMMENT_MARKER = '<!-- budgetgate-report -->';
-// ownCommentMatcher matches the comments this Action may update. Anyone can post the marker, so a
-// comment counts only when the token's own identity wrote it: the user behind a personal token,
-// or, for the workflow's token (which cannot look itself up), a bot account.
+// Characters that cannot break out of an HTML comment. Everything else is dropped.
+const SAFE_COMMENT_ID = /^[A-Za-z0-9._-]+$/;
+function sanitizeCommentId(value) {
+    return (value || '').trim().replace(/[^A-Za-z0-9._-]/g, '');
+}
+function validateCommentId(value) {
+    const v = (value || '').trim();
+    if (v === '')
+        return '';
+    if (!SAFE_COMMENT_ID.test(v)) {
+        throw new Error(`comment-id must contain only letters, digits, '.', '_', or '-': ${JSON.stringify(value)}`);
+    }
+    return v;
+}
+function commentMarker(commentId) {
+    const id = validateCommentId(commentId || '');
+    if (!id)
+        return exports.COMMENT_MARKER;
+    return `<!-- budgetgate-report:${id} -->`;
+}
+// Aliases used by callers and tests that name the helper differently.
+exports.markerFor = commentMarker;
+exports.markerForComment = commentMarker;
+exports.reportMarker = commentMarker;
 async function ownCommentMatcher(octokit) {
     try {
         const { data } = await octokit.rest.users.getAuthenticated();
@@ -48998,13 +49028,18 @@ async function ownCommentMatcher(octokit) {
         return (c) => c.user?.type === 'Bot';
     }
 }
-// upsertReportComment keeps one report per PR: it updates this Action's comment that carries the
-// marker, or creates it.
-async function upsertReportComment(token, body) {
+function markerMatches(body, marker) {
+    return !!body && body.includes(marker);
+}
+// upsertReportComment keeps one report per comment id on a PR: it updates this
+// Action's newest comment that carries the marker, removes any older duplicates
+// written by the same identity, or creates one. A failure to delete is a warning.
+async function upsertReportComment(token, body, commentId) {
     const pr = github.context.payload.pull_request;
     if (!pr) {
         return;
     }
+    const marker = commentMarker(commentId);
     const octokit = github.getOctokit(token);
     const issue = {
         owner: github.context.repo.owner,
@@ -49013,23 +49048,48 @@ async function upsertReportComment(token, body) {
     };
     const comments = await octokit.paginate(octokit.rest.issues.listComments, { ...issue, per_page: 100 });
     const isOwn = await ownCommentMatcher(octokit);
-    // Typed by hand: ncc's TypeScript 5.9 build no longer infers paginate's element type.
-    const existing = comments.find((c) => c.body?.includes(exports.COMMENT_MARKER) && isOwn(c));
-    if (existing) {
-        await octokit.rest.issues.updateComment({ owner: issue.owner, repo: issue.repo, comment_id: existing.id, body });
-        core.info(`Updated PR comment ${existing.id}.`);
-    }
-    else {
+    const typed = comments;
+    const ownMatches = typed
+        .filter((c) => markerMatches(c.body, marker) && isOwn(c))
+        .sort((a, b) => {
+        const ta = a.created_at ? Date.parse(a.created_at) : 0;
+        const tb = b.created_at ? Date.parse(b.created_at) : 0;
+        if (ta !== tb)
+            return ta - tb;
+        return a.id - b.id;
+    });
+    if (ownMatches.length === 0) {
         await octokit.rest.issues.createComment({ ...issue, body });
         core.info('Posted PR comment.');
+        return;
+    }
+    const newest = ownMatches[ownMatches.length - 1];
+    await octokit.rest.issues.updateComment({ owner: issue.owner, repo: issue.repo, comment_id: newest.id, body });
+    core.info(`Updated PR comment ${newest.id}.`);
+    for (const dup of ownMatches.slice(0, -1)) {
+        try {
+            await octokit.rest.issues.deleteComment({ owner: issue.owner, repo: issue.repo, comment_id: dup.id });
+            core.info(`Removed duplicate PR comment ${dup.id}.`);
+        }
+        catch (e) {
+            core.warning(`Could not remove duplicate PR comment ${dup.id}: ${e}`);
+        }
     }
 }
-// failedRunComment replaces the report after core could not compare, so the PR does not keep
-// showing an earlier result. Core's error text stays in the run log: it can include the RPC URL.
-function failedRunComment(exitCode) {
+function failedRunComment(exitCode, commentId) {
+    const id = validateCommentId(commentId || '');
+    const marker = id ? `<!-- budgetgate-report:${id} -->` : exports.COMMENT_MARKER;
+    const heading = id ? `### 📊 Soroban Resource Budget Report: ${id}` : '### 📊 Soroban Resource Budget Report';
     const { serverUrl, repo, runId } = github.context;
     const runUrl = `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-    return `${exports.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.\n\n*Generated by BudgetGate*`;
+    return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.\n\n*Generated by BudgetGate*`;
+}
+// Build the report body with the right marker and heading for a comment id.
+function reportBody(output, badgeUrl, note, overrideNote, commentId) {
+    const id = validateCommentId(commentId || '');
+    const marker = id ? `<!-- budgetgate-report:${id} -->` : exports.COMMENT_MARKER;
+    const heading = id ? `### 📊 Soroban Resource Budget Report: ${id}` : '### 📊 Soroban Resource Budget Report';
+    return `${marker}\n${heading}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}\n\n*Generated by BudgetGate*`;
 }
 
 
@@ -49485,6 +49545,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseExecute = parseExecute;
+exports.isTruthy = isTruthy;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49524,6 +49585,10 @@ function parseExecute(value) {
     }
     throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
 }
+function isTruthy(value) {
+    const v = (value ?? '').trim().toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+}
 async function run() {
     try {
         const token = core.getInput('github-token');
@@ -49539,7 +49604,36 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         const binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
+        const commentId = (0, comment_1.validateCommentId)(core.getInput('comment-id'));
         const execute = parseExecute(core.getInput('execute'));
+        const postComment = isTruthy(core.getInput('post-comment'));
+        if (postComment) {
+            const token = core.getInput('github-token');
+            const reportPath = core.getInput('report-path');
+            const claimedPr = core.getInput('pr-number');
+            const fs = await Promise.resolve().then(() => __importStar(__nccwpck_require__(79896)));
+            const text = fs.readFileSync(reportPath, 'utf8');
+            // The PR number comes from the trusted workflow_run payload, never from the artifact.
+            const trustedPr = github.context.payload.workflow_run?.pull_requests?.[0]?.number
+                ?? github.context.payload.pull_request?.number;
+            if (claimedPr && trustedPr && String(claimedPr) !== String(trustedPr)) {
+                throw new Error(`report pr-number ${claimedPr} does not match the workflow run's pull request ${trustedPr}`);
+            }
+            const prNumber = trustedPr ?? (claimedPr ? Number(claimedPr) : undefined);
+            if (!prNumber) {
+                throw new Error('post-comment needs a pull request number');
+            }
+            // Never trust a marker coming from the artifact: strip any and add our own.
+            const cleaned = text.replace(/<!--\s*budgetgate-report[^>]*-->/g, '').trim();
+            const report = `${(0, comment_1.commentMarker)(commentId)}\n${cleaned}`;
+            // Temporarily set payload.pull_request so upsertReportComment can post.
+            const payload = github.context.payload;
+            if (!payload.pull_request) {
+                github.context.payload = { ...payload, pull_request: { number: prNumber, base: { sha: '' } } };
+            }
+            await (0, comment_1.upsertReportComment)(token, report, commentId);
+            return;
+        }
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
         }
@@ -49582,9 +49676,9 @@ async function run() {
             const detail = errorOutput.trim() || 'no error output';
             core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
-            await writeSummary((0, comment_1.failedRunComment)(exitCode));
+            await writeSummary((0, comment_1.failedRunComment)(exitCode, commentId));
             try {
-                await (0, comment_1.upsertReportComment)(token, (0, comment_1.failedRunComment)(exitCode));
+                await (0, comment_1.upsertReportComment)(token, (0, comment_1.failedRunComment)(exitCode, commentId), commentId);
             }
             catch (e) {
                 core.warning(`Could not update the PR comment: ${e}`);
@@ -49602,7 +49696,7 @@ async function run() {
             ? `https://img.shields.io/badge/BudgetGate-${failedBadge}-red`
             : 'https://img.shields.io/badge/BudgetGate-Passing-success';
         const note = baseline.note ? `${baseline.note}\n\n` : '';
-        const report = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}\n\n*Generated by BudgetGate*`;
+        const report = (0, comment_1.reportBody)(output, badgeUrl, note, '', commentId);
         // The job summary shows the report on every run, including where a comment cannot be posted.
         await writeSummary(report);
         // Post the markdown table to the PR
@@ -49610,7 +49704,7 @@ async function run() {
             // A pull request from a fork gets a read-only token, so the comment fails there. That must
             // not fail the check: the result is decided by core's exit code below.
             try {
-                await (0, comment_1.upsertReportComment)(token, report);
+                await (0, comment_1.upsertReportComment)(token, report, commentId);
             }
             catch (e) {
                 core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
@@ -49619,7 +49713,8 @@ async function run() {
         else {
             core.info('Not running in a Pull Request context. Skipping comment generation.');
             // Merged code is the new reference, so the snapshot is saved even after a regression.
-            if (isDefaultBranchPush()) {
+            // A merge queue run tests a temporary commit that may never land, so nothing is saved.
+            if (github.context.eventName !== 'merge_group' && isDefaultBranchPush()) {
                 await (0, baseline_1.saveBaseline)(snapshotPath);
                 if (historyBranch) {
                     try {

@@ -18,18 +18,26 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ github.event.workflow_run.conclusion != 'cancelled' }}
     steps:
-      - name: Download the report artifact
+      - name: Download all report artifacts
         uses: actions/download-artifact@v4
         with:
-          name: budgetgate-report-${{ github.event.workflow_run.pull_requests[0].number }}
-          path: report
+          path: reports
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Find the report and its pull request number
+        id: find
+        run: |
+          report=$(find reports -name new.json | head -1)
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+          dir=$(dirname "$report")
+          pr=${dir##*-}
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
       - name: Post the report
+        if: ${{ steps.find.outputs.report != '' }}
         uses: BudgetGate/soroban-budget-action@v0.2.4
         with:
           post-comment: 'true'
-          report-path: report/new.json
-          pr-number: ${{ github.event.workflow_run.pull_requests[0].number }}
-          comment-id: ${{ github.event.workflow_run.pull_requests[0].number }}
+          report-path: ${{ steps.find.outputs.report }}
+          pr-number: ${{ steps.find.outputs.pr }}
