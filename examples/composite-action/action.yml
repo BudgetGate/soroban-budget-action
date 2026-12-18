@@ -14,10 +14,7 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    - name: Build contracts
-      shell: bash
-      run: cargo build --target wasm32v1-none --release
-    - name: Deploy contracts and write the fixture
+    - name: Build, deploy and write the fixture
       shell: bash
       run: budget/build-fixture.sh
     - name: Run Budget Gate

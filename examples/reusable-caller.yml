@@ -7,6 +7,7 @@ on:
 
 jobs:
   budget:
+    # From another repository use: BudgetGate/soroban-budget-action/.github/workflows/reusable.yml@main
     uses: ./.github/workflows/reusable.yml
     with:
       fixture-path: budget/fixture.json
