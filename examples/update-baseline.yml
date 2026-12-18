@@ -1,0 +1,40 @@
+name: Update baseline
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+      - name: Measure default branch
+        uses: ./
+        with:
+          fixture-path: fixture.json
+          baseline-path: baseline.json
+          new-path: new.json
+      - name: Open or update baseline PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f new.json ]; then echo "No new snapshot"; exit 0; fi
+          if git diff --quiet baseline.json new.json 2>/dev/null && cmp -s baseline.json new.json; then
+            echo "No change in baseline"; exit 0
+          fi
+          cp new.json baseline.json
+          branch="budgetgate/update-baseline"
+          git checkout -b "$branch"
+          git add baseline.json
+          git commit -m "Update baseline.json" || exit 0
+          git push origin "$branch" --force
+          gh pr create --title "Update baseline.json" --body "Automated baseline update." --base main --head "$branch" || gh pr edit "$branch" --body "Automated baseline update."

@@ -1,0 +1,14 @@
+name: Budget Gate (parallel)
+on: [pull_request]
+jobs:
+  budget:
+    strategy:
+      matrix:
+        contract: [a, b, c]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/${{ matrix.contract }}.json
+          binary-version: 0.2.8

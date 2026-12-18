@@ -46,6 +46,16 @@ jobs:
 
     - run: npm test
 
+    - name: Report bundle size
+      run: |
+        size=$(du -sb dist | cut -f1)
+        echo "dist size: $size bytes" >> $GITHUB_STEP_SUMMARY
+        limit=5000000
+        if [ "$size" -gt "$limit" ]; then
+          echo "::error::dist/ size $size exceeds limit $limit"
+          exit 1
+        fi
+
   # Unit tests mock core, so this runs the release the README names. It needs no npm packages.
   core-contract:
     runs-on: ubuntu-latest
