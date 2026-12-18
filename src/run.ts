@@ -3,7 +3,7 @@ import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import { resolveBaseline, saveBaseline } from './baseline';
-import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, upsertReportComment } from './comment';
+import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
@@ -62,6 +62,11 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
+    const rawComment = core.getInput('comment');
+    const commentMode = rawComment && rawComment !== 'default' ? rawComment : 'always';
+    if (!['always', 'on-failure', 'on-change', 'never'].includes(commentMode)) {
+      throw new Error(`comment must be always, on-failure, on-change or never, not ${JSON.stringify(rawComment)}`);
+    }
     const regressionLabel = core.getInput('regression-label');
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
@@ -97,7 +102,9 @@ export async function run(): Promise<void> {
       coreVersion = 'unknown';
     }
 
-    if (github.context.payload.pull_request) {
+    // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
+    // the note could stay on a comment this run leaves alone.
+    if (github.context.payload.pull_request && commentMode === 'always') {
       await markCommentInProgress(token);
     }
 
@@ -241,10 +248,16 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
-      try {
-        await upsertReportComment(token, report);
-      } catch (e) {
-        core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
+      let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+      if (shouldComment && commentMode === 'on-change') {
+        shouldComment = await reportChanged(token, report);
+      }
+      if (shouldComment) {
+        try {
+          await upsertReportComment(token, report);
+        } catch (e) {
+          core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
+        }
       }
       // Optional PR label on regression (#131).
       if (regressionLabel && token) {
