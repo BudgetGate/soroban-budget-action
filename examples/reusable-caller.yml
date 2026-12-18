@@ -1,0 +1,16 @@
+name: Caller (reusable)
+
+on:
+  pull_request:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  budget:
+    # From another repository use: BudgetGate/soroban-budget-action/.github/workflows/reusable.yml@main
+    uses: ./.github/workflows/reusable.yml
+    with:
+      fixture-path: budget/fixture.json
+      binary-version: '0.2.8'
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
