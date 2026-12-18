@@ -2,6 +2,10 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as fs from 'fs';
 import { isNotFound } from './errors';
+import { renderTrendSvg } from './trend';
+
+export const BADGE_FILE = 'badge.json';
+export const TREND_FILE = 'trend.svg';
 
 // The history file the dashboard reads: {"snapshots": [...]} with the oldest snapshot first.
 export const HISTORY_FILE = 'history.json';
@@ -10,13 +14,20 @@ export const HISTORY_LIMIT = 200;
 
 // appendToHistory adds the snapshot to HISTORY_FILE on the history branch. A missing branch is
 // created with no parent commit, so it shares no history with the code branches.
-export async function appendToHistory(token: string, branch: string, snapshotPath: string): Promise<void> {
+export interface HistoryWriteOptions {
+  badge?: boolean;
+  trend?: boolean;
+  hasRegression?: boolean;
+  execute?: boolean;
+}
+
+export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions = {}): Promise<void> {
   const snapshot: unknown = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
   // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
   // file sha, 422 for a branch that now exists), so it reads the history again and retries.
   for (let attempt = 1; ; attempt++) {
     try {
-      await writeHistory(token, branch, snapshot);
+      await writeHistory(token, branch, snapshot, options);
       return;
     } catch (e) {
       if (!isWriteConflict(e) || attempt >= HISTORY_WRITE_ATTEMPTS) throw e;
@@ -27,12 +38,37 @@ export async function appendToHistory(token: string, branch: string, snapshotPat
 
 const HISTORY_WRITE_ATTEMPTS = 3;
 
+function badgeJson(hasRegression: boolean, execute: boolean): { schemaVersion: number; label: string; message: string; color: string } {
+  const failed = hasRegression;
+  const message = failed ? (execute ? 'check failed' : 'regression') : 'passing';
+  const color = failed ? 'red' : 'brightgreen';
+  return { schemaVersion: 1, label: 'budget gate', message, color };
+}
+
+async function fileShaOnBranch(octokit: any, owner: string, repo: string, branch: string, filePath: string): Promise<string | undefined> {
+  try {
+    const existing = await octokit.rest.repos.getContent({ owner, repo, path: filePath, ref: branch });
+    if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('sha' in existing.data)) {
+      return undefined;
+    }
+    return existing.data.sha;
+  } catch (e) {
+    if (!isNotFound(e)) {
+      // A missing or unreadable secondary file is not fatal for the history write.
+      core.warning(`Could not read ${filePath} on ${branch}: ${e}`);
+    }
+    return undefined;
+  }
+}
+
 function isWriteConflict(e: unknown): boolean {
   const status = typeof e === 'object' && e !== null ? (e as { status?: unknown }).status : undefined;
   return status === 409 || status === 422;
 }
 
-async function writeHistory(token: string, branch: string, snapshot: unknown): Promise<void> {
+async function writeHistory(token: string, branch: string, snapshot: unknown, options: HistoryWriteOptions = {}): Promise<void> {
+  const badgeContent = options.badge ? badgeJson(options.hasRegression === true, options.execute === true) : undefined;
+  const writeBadge = options.badge === true;
   const octokit = github.getOctokit(token);
   const { owner, repo } = github.context.repo;
   const message = `Add Budget Gate snapshot for ${github.context.sha.substring(0, 7)}`;
@@ -46,11 +82,18 @@ async function writeHistory(token: string, branch: string, snapshot: unknown): P
   }
 
   if (!branchExists) {
-    const content = `${JSON.stringify({ snapshots: [snapshot] }, null, 2)}\n`;
-    const tree = await octokit.rest.git.createTree({ owner, repo, tree: [{ path: HISTORY_FILE, mode: '100644', type: 'blob', content }] });
+    const snapshots = [snapshot];
+    const treeEntries: any[] = [{ path: HISTORY_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` }];
+    if (writeBadge && badgeContent) {
+      treeEntries.push({ path: BADGE_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify(badgeContent, null, 2)}\n` });
+    }
+    if (options.trend) {
+      treeEntries.push({ path: TREND_FILE, mode: '100644', type: 'blob', content: renderTrendSvg(snapshots) });
+    }
+    const tree = await octokit.rest.git.createTree({ owner, repo, tree: treeEntries });
     const commit = await octokit.rest.git.createCommit({ owner, repo, message, tree: tree.data.sha, parents: [] });
     await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
-    core.info(`Created branch ${branch} with ${HISTORY_FILE} (1 snapshot).`);
+    core.info(`Created branch ${branch} with ${HISTORY_FILE} (${snapshots.length} snapshot).`);
     return;
   }
 
@@ -83,4 +126,25 @@ async function writeHistory(token: string, branch: string, snapshot: unknown): P
   const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
   await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: HISTORY_FILE, branch, message, content, sha: fileSha });
   core.info(`Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+
+  if (writeBadge && badgeContent) {
+    const badgeSha = await fileShaOnBranch(octokit, owner, repo, branch, BADGE_FILE);
+    const badgeEncoded = Buffer.from(`${JSON.stringify(badgeContent, null, 2)}\n`).toString('base64');
+    try {
+      await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: BADGE_FILE, branch, message, content: badgeEncoded, sha: badgeSha });
+      core.info(`Updated ${BADGE_FILE} on ${branch}.`);
+    } catch (e) {
+      core.warning(`Could not write ${BADGE_FILE} on ${branch}: ${e}`);
+    }
+  }
+  if (options.trend) {
+    const trendSha = await fileShaOnBranch(octokit, owner, repo, branch, TREND_FILE);
+    const trendEncoded = Buffer.from(renderTrendSvg(snapshots)).toString('base64');
+    try {
+      await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: TREND_FILE, branch, message, content: trendEncoded, sha: trendSha });
+      core.info(`Updated ${TREND_FILE} on ${branch}.`);
+    } catch (e) {
+      core.warning(`Could not write ${TREND_FILE} on ${branch}: ${e}`);
+    }
+  }
 }
