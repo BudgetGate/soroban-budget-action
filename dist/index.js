@@ -48981,6 +48981,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.COMMENT_MARKER = void 0;
 exports.upsertReportComment = upsertReportComment;
+exports.reportChanged = reportChanged;
 exports.failedRunComment = failedRunComment;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49023,6 +49024,21 @@ async function upsertReportComment(token, body) {
         await octokit.rest.issues.createComment({ ...issue, body });
         core.info('Posted PR comment.');
     }
+}
+// reportChanged returns true when there is no existing own report comment, or its body differs from
+// the one about to be posted. Used by the `on-change` comment mode.
+async function reportChanged(token, body) {
+    const pr = github.context.payload.pull_request;
+    if (!pr)
+        return true;
+    const octokit = github.getOctokit(token);
+    const issue = { owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: pr.number };
+    const comments = await octokit.paginate(octokit.rest.issues.listComments, { ...issue, per_page: 100 });
+    const isOwn = await ownCommentMatcher(octokit);
+    const existing = comments.find((c) => c.body?.includes(exports.COMMENT_MARKER) && isOwn(c));
+    if (!existing)
+        return true;
+    return (existing.body ?? '').trim() !== body.trim();
 }
 // failedRunComment replaces the report after core could not compare, so the PR does not keep
 // showing an earlier result. Core's error text stays in the run log: it can include the RPC URL.
@@ -49614,7 +49630,10 @@ async function run() {
         if (github.context.payload.pull_request) {
             // A pull request from a fork gets a read-only token, so the comment fails there. That must
             // not fail the check: the result is decided by core's exit code below.
-            const shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+            let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+            if (shouldComment && commentMode === 'on-change') {
+                shouldComment = await (0, comment_1.reportChanged)(token, report);
+            }
             if (shouldComment) {
                 try {
                     await (0, comment_1.upsertReportComment)(token, report);

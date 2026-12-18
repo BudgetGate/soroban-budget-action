@@ -48,6 +48,20 @@ export async function upsertReportComment(token: string, body: string): Promise<
   }
 }
 
+// reportChanged returns true when there is no existing own report comment, or its body differs from
+// the one about to be posted. Used by the `on-change` comment mode.
+export async function reportChanged(token: string, body: string): Promise<boolean> {
+  const pr = github.context.payload.pull_request;
+  if (!pr) return true;
+  const octokit = github.getOctokit(token);
+  const issue = { owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: pr.number };
+  const comments = await octokit.paginate(octokit.rest.issues.listComments, { ...issue, per_page: 100 });
+  const isOwn = await ownCommentMatcher(octokit);
+  const existing = comments.find((c: IssueComment) => c.body?.includes(COMMENT_MARKER) && isOwn(c));
+  if (!existing) return true;
+  return (existing.body ?? '').trim() !== body.trim();
+}
+
 // failedRunComment replaces the report after core could not compare, so the PR does not keep
 // showing an earlier result. Core's error text stays in the run log: it can include the RPC URL.
 export function failedRunComment(exitCode: number): string {

@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import { resolveBaseline, saveBaseline } from './baseline';
-import { COMMENT_MARKER, failedRunComment, upsertReportComment } from './comment';
+import { COMMENT_MARKER, failedRunComment, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
@@ -140,7 +140,10 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
-      const shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+      let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+      if (shouldComment && commentMode === 'on-change') {
+        shouldComment = await reportChanged(token, report);
+      }
       if (shouldComment) {
         try {
           await upsertReportComment(token, report);
