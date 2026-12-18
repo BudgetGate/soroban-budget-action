@@ -49207,11 +49207,19 @@ async function downloadCore(binaryVersion) {
     let version = binaryVersion;
     if (version === 'latest') {
         const https = await Promise.resolve().then(() => __importStar(__nccwpck_require__(65692)));
+        const token = core.getInput('github-token') || process.env.GITHUB_TOKEN || '';
+        const headers = { 'User-Agent': 'soroban-budget-action', 'Accept': 'application/vnd.github+json' };
+        if (token)
+            headers['Authorization'] = `Bearer ${token}`;
         const tag = await new Promise((resolve, reject) => {
-            https.get('https://api.github.com/repos/BudgetGate/soroban-budget-core/releases/latest', { headers: { 'User-Agent': 'soroban-budget-action' } }, (res) => {
+            https.get('https://api.github.com/repos/BudgetGate/soroban-budget-core/releases/latest', { headers }, (res) => {
                 let body = '';
                 res.on('data', (d) => { body += d; });
                 res.on('end', () => {
+                    if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+                        reject(new Error(`GitHub API request for the latest core release failed with HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
+                        return;
+                    }
                     try {
                         const parsed = JSON.parse(body);
                         if (parsed.tag_name)
@@ -49567,11 +49575,7 @@ async function run() {
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
         }
-        // Download a tested core version when none is given (#143).
-        if (!binaryPath && !binaryVersion) {
-            binaryVersion = '0.2.8';
-            core.info('No binary-version given; downloading the tested core v0.2.8.');
-        }
+        // Default binary-version comes from action.yml (0.2.8, the tested core).
         // Download binary if version is specified
         const useRelease = Boolean(binaryVersion && !binaryPath);
         if (useRelease) {

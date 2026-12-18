@@ -12,11 +12,18 @@ export async function downloadCore(binaryVersion: string): Promise<string> {
   let version = binaryVersion;
   if (version === 'latest') {
     const https = await import('https');
+    const token = core.getInput('github-token') || process.env.GITHUB_TOKEN || '';
+    const headers: Record<string, string> = { 'User-Agent': 'soroban-budget-action', 'Accept': 'application/vnd.github+json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
     const tag = await new Promise<string>((resolve, reject) => {
-      https.get('https://api.github.com/repos/BudgetGate/soroban-budget-core/releases/latest', { headers: { 'User-Agent': 'soroban-budget-action' } }, (res) => {
+      https.get('https://api.github.com/repos/BudgetGate/soroban-budget-core/releases/latest', { headers }, (res) => {
         let body = '';
         res.on('data', (d) => { body += d; });
         res.on('end', () => {
+          if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+            reject(new Error(`GitHub API request for the latest core release failed with HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
+            return;
+          }
           try {
             const parsed = JSON.parse(body) as { tag_name?: string };
             if (parsed.tag_name) resolve(parsed.tag_name.replace(/^v/, ''));

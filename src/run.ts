@@ -59,11 +59,7 @@ export async function run(): Promise<void> {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
 
-    // Download a tested core version when none is given (#143).
-    if (!binaryPath && !binaryVersion) {
-      binaryVersion = '0.2.8';
-      core.info('No binary-version given; downloading the tested core v0.2.8.');
-    }
+    // Default binary-version comes from action.yml (0.2.8, the tested core).
     // Download binary if version is specified
     const useRelease = Boolean(binaryVersion && !binaryPath);
     if (useRelease) {
