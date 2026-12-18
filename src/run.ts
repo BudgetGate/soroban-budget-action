@@ -60,7 +60,9 @@ export async function run(): Promise<void> {
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
-      fs.mkdirSync(resolved, { recursive: true });
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+        throw new Error(`working-directory does not exist: ${resolved}`);
+      }
       process.chdir(resolved);
       core.info(`Working directory: ${resolved}`);
     }
