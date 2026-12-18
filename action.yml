@@ -42,7 +42,7 @@ inputs:
     required: false
     default: 'false'
   verify-attestation:
-    description: 'true to verify the downloaded core binary\'s build provenance with the GitHub CLI before running it'
+    description: 'true to verify the downloaded core binary''s build provenance with the GitHub CLI before running it'
     required: false
     default: 'false'
 
