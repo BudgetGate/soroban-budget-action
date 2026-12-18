@@ -4,7 +4,7 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveBaseline, saveBaseline } from './baseline';
-import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
+import { COMMENT_MARKER, CommentDetails, commentFooter, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment, validateCommentId } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
@@ -100,6 +100,8 @@ export async function run(): Promise<void> {
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const commentId = validateCommentId(core.getInput('comment-id'));
+    const postComment = isTruthy(core.getInput('post-comment'));
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -111,6 +113,32 @@ export async function run(): Promise<void> {
     }
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
+    }
+
+    if (postComment) {
+      const reportPath = core.getInput('report-path');
+      const claimedPr = core.getInput('pr-number');
+      const text = fs.readFileSync(reportPath, 'utf8');
+      // The PR number comes from the trusted workflow_run payload, never from the artifact.
+      const trustedPr = github.context.payload.workflow_run?.pull_requests?.[0]?.number
+        ?? github.context.payload.pull_request?.number;
+      if (claimedPr && trustedPr && String(claimedPr) !== String(trustedPr)) {
+        throw new Error(`report pr-number ${claimedPr} does not match the workflow run's pull request ${trustedPr}`);
+      }
+      const prNumber = trustedPr ?? (claimedPr ? Number(claimedPr) : undefined);
+      if (!prNumber) {
+        throw new Error('post-comment needs a pull request number');
+      }
+      // Never trust a marker coming from the artifact: strip any and add our own.
+      const cleaned = text.replace(/<!--\s*budgetgate-report[^>]*-->/g, '').trim();
+      const report = `${commentMarker(commentId)}\n${cleaned}`;
+      // Temporarily set payload.pull_request so upsertReportComment can post.
+      const payload = github.context.payload;
+      if (!payload.pull_request) {
+        (github.context as any).payload = { ...payload, pull_request: { number: prNumber, base: { sha: '' } } };
+      }
+      await upsertReportComment(token, report, commentId);
+      return;
     }
 
     // Default binary-version comes from action.yml (0.2.8, the tested core).
@@ -143,7 +171,7 @@ export async function run(): Promise<void> {
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
     if (github.context.payload.pull_request && commentMode === 'always') {
-      await markCommentInProgress(token);
+      await markCommentInProgress(token, { commitSha: github.context.sha, coreVersion }, commentId);
     }
 
     const baseline = await resolveBaseline(baselinePath, token, releaseBaseline);
@@ -196,9 +224,9 @@ export async function run(): Promise<void> {
       core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      await writeSummary(failedRunComment(exitCode, details));
+      await writeSummary(failedRunComment(exitCode, details, commentId));
       try {
-        await upsertReportComment(token, failedRunComment(exitCode, details));
+        await upsertReportComment(token, failedRunComment(exitCode, details, commentId), commentId);
       } catch (e) {
         core.warning(`Could not update the PR comment: ${e}`);
       }
@@ -296,7 +324,7 @@ export async function run(): Promise<void> {
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
     const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-    const report = `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
+    const report = `${commentMarker(commentId)}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
 
     // The job summary shows the report on every run, including where a comment cannot be posted.
     await writeSummary(report);
@@ -331,11 +359,11 @@ export async function run(): Promise<void> {
       // not fail the check: the result is decided by core's exit code below.
       let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
-        shouldComment = await reportChanged(token, report);
+        shouldComment = await reportChanged(token, report, commentId);
       }
       if (shouldComment) {
         try {
-          await upsertReportComment(token, report);
+          await upsertReportComment(token, report, commentId);
         } catch (e) {
           core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
         }

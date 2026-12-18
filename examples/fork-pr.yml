@@ -1,0 +1,29 @@
+name: Budget Gate (fork pull requests)
+
+# Measures a pull request, even one from a fork, and uploads the report so a
+# second workflow in the base repository can post it. The pull_request event
+# here uses a read-only token, so it never tries to comment.
+on:
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+jobs:
+  budget-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run Budget Gate
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/fixture.json
+          binary-version: '0.2.8'
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: budgetgate-report-${{ github.event.pull_request.number }}
+          path: new.json
+          if-no-files-found: ignore

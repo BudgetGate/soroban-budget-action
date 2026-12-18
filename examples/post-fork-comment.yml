@@ -1,0 +1,43 @@
+name: Post Budget Gate comment
+
+# Runs in the base repository with a write token and only downloads the report
+# artifact produced by fork-pr.yml. It never checks out or executes code from
+# the pull request, so a fork cannot run arbitrary code with these permissions.
+on:
+  workflow_run:
+    workflows: [ "Budget Gate (fork pull requests)" ]
+    types: [ completed ]
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: read
+
+jobs:
+  post-comment:
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion != 'cancelled' }}
+    steps:
+      - name: Download all report artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: reports
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Find the report and its pull request number
+        id: find
+        run: |
+          report=$(find reports -name new.json | head -1)
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+          dir=$(dirname "$report")
+          pr=${dir##*-}
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
+      - name: Post the report
+        if: ${{ steps.find.outputs.report != '' }}
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          post-comment: 'true'
+          report-path: ${{ steps.find.outputs.report }}
+          pr-number: ${{ steps.find.outputs.pr }}
