@@ -3,7 +3,7 @@ import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import { resolveBaseline, saveBaseline } from './baseline';
-import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, parsePrHistory, renderPrHistory, upsertReportComment } from './comment';
+import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
@@ -170,7 +170,8 @@ export async function run(): Promise<void> {
         const octokit = github.getOctokit(token);
         const issue = { owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: github.context.payload.pull_request.number };
         const comments = await octokit.paginate(octokit.rest.issues.listComments, { ...issue, per_page: 100 });
-        const own = (comments as any[]).find((c) => c.body?.includes(COMMENT_MARKER) && (c.user?.type === 'Bot' || c.user?.login));
+        const isOwn = await ownCommentMatcher(octokit);
+        const own = (comments as any[]).find((c) => c.body?.includes(COMMENT_MARKER) && isOwn(c));
         if (own?.body) previous = parsePrHistory(own.body);
       } catch {
         previous = [];

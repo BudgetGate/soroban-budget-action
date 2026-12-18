@@ -48980,6 +48980,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.COMMENT_MARKER = void 0;
+exports.ownCommentMatcher = ownCommentMatcher;
 exports.commentFooter = commentFooter;
 exports.upsertReportComment = upsertReportComment;
 exports.markCommentInProgress = markCommentInProgress;
@@ -49099,7 +49100,7 @@ function renderPrHistory(entries) {
 function failedRunComment(exitCode, details) {
     const { serverUrl, repo, runId } = github.context;
     const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-    return `${exports.COMMENT_MARKER}\\n### 📊 Soroban Resource Budget Report\\n\\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\\n\\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.\\n\\n${commentFooter(details)}`;
+    return `${exports.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.\n\n${commentFooter(details)}`;
 }
 
 
@@ -49717,7 +49718,8 @@ async function run() {
                 const octokit = github.getOctokit(token);
                 const issue = { owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: github.context.payload.pull_request.number };
                 const comments = await octokit.paginate(octokit.rest.issues.listComments, { ...issue, per_page: 100 });
-                const own = comments.find((c) => c.body?.includes(comment_1.COMMENT_MARKER) && (c.user?.type === 'Bot' || c.user?.login));
+                const isOwn = await (0, comment_1.ownCommentMatcher)(octokit);
+                const own = comments.find((c) => c.body?.includes(comment_1.COMMENT_MARKER) && isOwn(c));
                 if (own?.body)
                     previous = (0, comment_1.parsePrHistory)(own.body);
             }
