@@ -45,3 +45,91 @@ jobs:
         path: dist/
 
     - run: npm test
+
+  # Unit tests mock core, so this runs the release the README names. It needs no npm packages.
+  core-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24.x'
+
+    - name: Check the Action's flags and exit codes against core
+      run: node .github/scripts/core_contract.mjs
+
+  # Runs the committed dist/ the way a user's workflow does, with a fake core. No secrets and no
+  # Stellar network, so it works on pull requests from forks. The token is read-only, so the Action
+  # only warns that it cannot comment.
+  end-to-end:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24.x'
+
+    - name: Build the fake core
+      shell: bash
+      run: |
+        node __tests__/e2e/build-fake-core.js
+        echo '{"schema_version":"2.0","functions":[]}' > baseline.json
+
+    # The second and third runs are meant to fail; the last step checks that they did.
+    - name: Core passes
+      id: pass
+      continue-on-error: true
+      uses: ./
+      env:
+        FAKE_CORE_EXIT: '0'
+      with:
+        binary-path: __tests__/e2e/bin/budget-core
+        fixture-path: fixture.json
+
+    - name: Core finds a regression (expected to fail)
+      id: regression
+      continue-on-error: true
+      uses: ./
+      env:
+        FAKE_CORE_EXIT: '1'
+      with:
+        binary-path: __tests__/e2e/bin/budget-core
+        fixture-path: fixture.json
+
+    - name: Core cannot compare (expected to fail)
+      id: error
+      continue-on-error: true
+      uses: ./
+      env:
+        FAKE_CORE_EXIT: '2'
+      with:
+        binary-path: __tests__/e2e/bin/budget-core
+        fixture-path: fixture.json
+
+    - name: Check each outcome and output
+      shell: bash
+      env:
+        PASS: ${{ steps.pass.outcome }} ${{ steps.pass.outputs.regression_detected }}
+        REGRESSION: ${{ steps.regression.outcome }} ${{ steps.regression.outputs.regression_detected }}
+        ERROR: ${{ steps.error.outcome }} ${{ steps.error.outputs.regression_detected }}
+      run: |
+        status=0
+        check() {
+          echo "$1: got '$2', want '$3'"
+          if [ "$2" != "$3" ]; then
+            echo "::error::$1: got '$2', want '$3'"
+            status=1
+          fi
+        }
+        check pass "$PASS" "success false"
+        check regression "$REGRESSION" "failure true"
+        check error "$ERROR" "failure false"
+        exit $status

@@ -32,6 +32,8 @@ CI rebuilds `dist/` and fails if any file in it is changed, added or missing com
 - **Inputs and outputs** go through `@actions/core`; fail the step with `core.setFailed`. Never log the token.
 - **One PR comment.** The Action updates the comment carrying the hidden marker `<!-- budgetgate-report -->` instead of posting a new one.
 - **Tests** mock `@actions/exec`, `@actions/cache`, `@actions/tool-cache` and the GitHub client. No live network in tests. Build expected paths with `path.join` so tests pass on any OS.
+- **Where tests go:** one file per area in `__tests__/`: `run` (exit codes and errors), `binary`, `execute`, `baseline`, `comment` and `history`, each `.test.ts`. Add a test to the file for its area, or a new file for a new area. Shared mocks are in `__tests__/helpers/mocks.ts`, and `helpers/setup.ts` resets them before each test. Tests run in random order, so none may rely on another; repeat an order with `npm test -- --seed=<seed>`.
+- **CI also runs** `node .github/scripts/core_contract.mjs`, which checks core's flags and exit codes against the real release named in the README, and the committed `dist/` with `uses: ./` and the fake core in `__tests__/e2e/` on Linux, macOS and Windows.
 - **Strict TypeScript.** No `any` without a comment saying why.
 - **Dependencies:** check whether an existing `@actions/*` package already does the job before adding one, and say why in the PR.
 
