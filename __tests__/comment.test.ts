@@ -1,4 +1,5 @@
 import * as core from '@actions/core';
+import * as fs from 'fs';
 import * as github from '@actions/github';
 import { COMMENT_MARKER } from '../src/comment';
 import { run } from '../src/run';
@@ -198,5 +199,108 @@ old report` }]);
 
     expect(mockCreateComment).not.toHaveBeenCalled();
     expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'false');
+  });
+
+  it('keeps one report per comment id and deletes older duplicates from the same author', async () => {
+    const deleteComment = jest.fn().mockResolvedValue({});
+    (github.getOctokit as jest.Mock).mockReturnValue({
+      paginate: mockPaginate,
+      rest: { issues: { createComment: mockCreateComment, updateComment: mockUpdateComment, listComments: mockListComments, deleteComment } },
+    });
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'comment-id' ? '' : 'default'));
+    mockPaginate.mockResolvedValue([
+      { id: 10, user: BOT, created_at: '2026-12-01T00:00:00Z', body: `${COMMENT_MARKER}\nold report` },
+      { id: 11, user: BOT, created_at: '2026-12-02T00:00:00Z', body: `${COMMENT_MARKER}\nnewer report` },
+      { id: 12, user: { login: 'mallory', type: 'User' }, body: `${COMMENT_MARKER}\nsomeone else` },
+    ]);
+    mockExec.mockResolvedValue(0);
+
+    await run();
+
+    expect(mockUpdateComment).toHaveBeenCalledWith(expect.objectContaining({ comment_id: 11 }));
+    expect(deleteComment).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo', comment_id: 10 });
+    expect(deleteComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps separate comments for separate comment ids on one pull request', async () => {
+    (github.getOctokit as jest.Mock).mockReturnValue({
+      paginate: mockPaginate,
+      rest: { issues: { createComment: mockCreateComment, updateComment: mockUpdateComment, listComments: mockListComments, deleteComment: jest.fn() } },
+    });
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'comment-id' ? 'linux' : 'default'));
+    mockPaginate.mockResolvedValue([
+      { id: 21, user: BOT, body: '<!-- budgetgate-report:windows -->\nwindows report' },
+    ]);
+    mockExec.mockResolvedValue(0);
+
+    await run();
+
+    expect(mockUpdateComment).not.toHaveBeenCalled();
+    expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.stringMatching(/^<!-- budgetgate-report:linux -->/),
+    }));
+  });
+
+  it('posts a fork report through post-comment and strips markers from the artifact', async () => {
+    const deleteComment = jest.fn().mockResolvedValue({});
+    (github.getOctokit as jest.Mock).mockReturnValue({
+      paginate: mockPaginate,
+      rest: { issues: { createComment: mockCreateComment, updateComment: mockUpdateComment, listComments: mockListComments, deleteComment } },
+    });
+    Object.defineProperty(github, 'context', {
+      value: {
+        payload: { workflow_run: { pull_requests: [] } },
+        repo: { owner: 'test-owner', repo: 'test-repo' },
+        serverUrl: 'https://github.com',
+        runId: 987,
+      },
+      writable: true,
+    });
+    mockGetInput.mockImplementation((name: string) => ({
+      'github-token': 'fake-token',
+      'post-comment': 'true',
+      'report-path': 'report.md',
+      'pr-number': '55',
+      'comment-id': '',
+    } as Record<string, string>)[name] ?? '');
+    fs.writeFileSync('report.md', `${COMMENT_MARKER}\n<!-- budgetgate-report:evil -->\n### Fork report\n`);
+    mockPaginate.mockResolvedValue([]);
+
+    await run();
+
+    expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({ issue_number: 55 }));
+    const body: string = mockCreateComment.mock.calls[0][0].body;
+    expect(body.startsWith(`${COMMENT_MARKER}\n`)).toBe(true);
+    expect(body).not.toContain('budgetgate-report:evil');
+    expect(body).toContain('### Fork report');
+  });
+
+  it('rejects a fork report when pr-number does not match the workflow run pull request', async () => {
+    (github.getOctokit as jest.Mock).mockReturnValue({
+      paginate: mockPaginate,
+      rest: { issues: { createComment: mockCreateComment, updateComment: mockUpdateComment, listComments: mockListComments } },
+    });
+    Object.defineProperty(github, 'context', {
+      value: {
+        payload: { workflow_run: { pull_requests: [{ number: 9 }] } },
+        repo: { owner: 'test-owner', repo: 'test-repo' },
+        serverUrl: 'https://github.com',
+        runId: 987,
+      },
+      writable: true,
+    });
+    mockGetInput.mockImplementation((name: string) => ({
+      'github-token': 'fake-token',
+      'post-comment': 'true',
+      'report-path': 'report.md',
+      'pr-number': '55',
+      'comment-id': '',
+    } as Record<string, string>)[name] ?? '');
+    fs.writeFileSync('report.md', 'report');
+
+    await run();
+
+    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('does not match'));
+    expect(mockCreateComment).not.toHaveBeenCalled();
   });
 });

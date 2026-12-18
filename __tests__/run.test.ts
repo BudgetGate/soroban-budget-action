@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import { COMMENT_MARKER } from '../src/comment';
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment } from './helpers/mocks';
+import * as github from '@actions/github';
+import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment, mockSaveCache } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   it('runs the binary successfully and posts a comment with no regression', async () => {
@@ -135,5 +136,27 @@ describe('soroban-budget-action', () => {
     await run();
 
     expect(mockSetFailed).toHaveBeenCalledWith('spawn budget-core ENOENT');
+  });
+
+  it('does not save a baseline on a merge queue run', async () => {
+    Object.defineProperty(github, 'context', {
+      value: {
+        payload: { repository: { default_branch: 'main' } },
+        repo: { owner: 'test-owner', repo: 'test-repo' },
+        sha: 'headsha',
+        ref: 'refs/heads/main',
+        eventName: 'merge_group',
+      },
+      writable: true,
+    });
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'comment-id' ? '' : 'default'));
+    mockExec.mockImplementation(async () => {
+      fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+      return 0;
+    });
+
+    await run();
+
+    expect(mockSaveCache).not.toHaveBeenCalled();
   });
 });
