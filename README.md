@@ -80,6 +80,8 @@ jobs:
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `fail-on-regression` | No | `true` | `false` reports a regression as a warning and lets the step pass: the comment says the regression does not block the merge, and the summary and `regression_detected` still show it. A run that could not compare (core exit `2`, a download error, …) still fails. With `execute`, core exits `1` both for a regression and for a call that failed on the network, so both become warnings. Any value other than `true` or `false` fails the step. |
 | `report-dir` | No | runner temp folder | Folder for the file in the `report-path` output. A relative path is resolved from the checkout. A folder inside the checkout is refused, so the report cannot be committed by accident. |
+| `comment-header` / `comment-footer` | No | — | Your own Markdown above and below the report, in the comment, the job summary and the report file. See [Adding your own text to the comment](#adding-your-own-text-to-the-comment). |
+| `comment-header-file` / `comment-footer-file` | No | — | The same text from a file in the repository. On a pull request it is read from the base commit, so a pull request cannot change its own message. Set the inline input or the file, not both. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
 
 ## Outputs
@@ -113,6 +115,26 @@ To collect the reports of several steps in one place, give each the same `report
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.ref_name }}" "${{ steps.budget.outputs.report-path }}#Budget report" --clobber
 ```
+
+### Adding your own text to the comment
+
+Tell contributors what to do when the check fails, such as where your budget policy is and whom to ask:
+
+```yaml
+      - uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget-fixture.json
+          comment-footer: |
+            {{#failing}}Need a higher budget for {{commit}}? Follow the [budget policy](https://github.com/acme/handbook/blob/main/budget-policy.md) and ask @acme/platform.{{/failing}}
+            {{#failed}}The check could not run: see the [workflow run]({{run_url}}).{{/failed}}
+```
+
+- **Placeholders:** `{{result}}` (`passing`, `regression detected` or `run failed`), `{{commit}}` (short SHA), `{{run_url}}`, `{{pr_number}}` and `{{repository}}`. An unknown placeholder is left as it is, with a warning.
+- **Sections:** text between `{{#passing}}` and `{{/passing}}` appears only on a passing run. `{{#failing}}` is for a regression, and `{{#failed}}` is for a run where core could not compare.
+- **Mentions** you write work as written. Contract and function names in the report come from the fixture, so the Action stops them from mentioning anybody.
+- **Markers:** the text can contain `<!-- budgetgate-report -->`. The Action makes it harmless, so it still finds its own comment.
+- **Length:** the report has priority. When the comment would be longer than GitHub's 65,536 characters, the footer is left out first, then the header, each with a warning.
+- With `comment: on-change`, placeholders that differ on every run, such as `{{commit}}`, count as a change.
 
 ### From warnings to a required check
 

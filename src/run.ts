@@ -10,6 +10,7 @@ import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
 import { reportDir, writeReportFile } from './report-file';
+import { loadText, noMentions, renderText, RunResult, withText } from './comment-text';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -112,6 +113,14 @@ export async function run(): Promise<void> {
     const execute = parseExecute(core.getInput('execute'));
     const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
     const reportFolder = reportDir(core.getInput('report-dir'));
+    // Read before the working directory changes, as paths are from the checkout.
+    const headerText = await loadText(token, 'comment-header');
+    const footerText = await loadText(token, 'comment-footer');
+    const teamText = (body: string, result: RunResult) => {
+      const { serverUrl, repo, runId } = github.context;
+      const context = { result, commit: github.context.sha || 'unknown', runUrl: `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}` };
+      return withText(body, renderText(headerText, context, 'comment-header'), renderText(footerText, context, 'comment-footer'));
+    };
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -208,10 +217,11 @@ export async function run(): Promise<void> {
       core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      await writeSummary(failedRunComment(exitCode, details));
-      writeReportFile(reportFolder, failedRunComment(exitCode, details));
+      const failedReport = teamText(failedRunComment(exitCode, details), 'failed');
+      await writeSummary(failedReport);
+      writeReportFile(reportFolder, failedReport);
       try {
-        await upsertReportComment(token, failedRunComment(exitCode, details));
+        await upsertReportComment(token, failedReport);
       } catch (e) {
         core.warning(`Could not update the PR comment: ${e}`);
       }
@@ -313,7 +323,8 @@ export async function run(): Promise<void> {
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
     const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-    const report = `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
+    // Names in core's report come from the fixture, so they must not mention anybody (#120).
+    const report = teamText(`${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${noMentions(output)}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`, hasRegression && !acceptedOverride ? 'failing' : 'passing');
 
     // The job summary shows the report on every run, including where a comment cannot be posted.
     await writeSummary(report);

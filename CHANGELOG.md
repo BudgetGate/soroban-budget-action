@@ -5,6 +5,7 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 ## [Unreleased]
 
 ### Added
+- Inputs `comment-header` and `comment-footer` (or `-file`, read from the base commit on a pull request): your own Markdown around the report, with placeholders and sections for passing, failing and failed runs. The report keeps priority over the length limit, and names from a fixture can no longer mention anybody (#120).
 - Output `report-path`: a UTF-8 Markdown file with the same report as the job summary, or the failed-run note when core could not compare, in the runner's temporary folder with one name per step. Input `report-dir` chooses another folder outside the checkout (#111).
 - Input `fail-on-regression` (default `true`): `false` reports a regression as a warning, with a note in the comment, and passes the step; `regression_detected` is still `true`, and a run that cannot compare still fails (#108).
 
