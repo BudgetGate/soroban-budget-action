@@ -32,6 +32,33 @@ function isWriteConflict(e: unknown): boolean {
   return status === 409 || status === 422;
 }
 
+// checkedHistory parses an existing history file and checks it before it is extended (#199). A
+// damaged file throws, so it is never overwritten, with what to change to repair it. Each entry
+// only needs the shape of a snapshot (an object with schema_version and a functions array): the
+// history keeps what earlier runs recorded, including entries older checks let through.
+export function checkedHistory(text: string, branch: string): unknown[] {
+  const repair = `Repair it in a commit on ${branch} (it must stay {"snapshots": [...]}, oldest first), or delete it to start a new history; until then nothing is added.`;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${HISTORY_FILE} on ${branch} is not valid JSON (${e instanceof Error ? e.message : String(e)}), so it is not overwritten. ${repair}`);
+  }
+  const list = typeof parsed === 'object' && parsed !== null ? (parsed as { snapshots?: unknown }).snapshots : undefined;
+  if (!Array.isArray(list)) {
+    throw new Error(`${HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it. ${repair}`);
+  }
+  list.forEach((entry, i) => {
+    const ok = typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+      && typeof (entry as { schema_version?: unknown }).schema_version === 'string'
+      && Array.isArray((entry as { functions?: unknown }).functions);
+    if (!ok) {
+      throw new Error(`${HISTORY_FILE} on ${branch} has an entry that is not a snapshot (snapshots[${i}] needs schema_version and a functions array), so it is not overwritten. ${repair}`);
+    }
+  });
+  return list;
+}
+
 async function writeHistory(token: string, branch: string, snapshot: unknown): Promise<void> {
   const octokit = github.getOctokit(token);
   const { owner, repo } = github.context.repo;
@@ -68,12 +95,7 @@ async function writeHistory(token: string, branch: string, snapshot: unknown): P
       const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
       encoded = blob.data.content;
     }
-    const parsed: unknown = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-    const list = typeof parsed === 'object' && parsed !== null ? (parsed as { snapshots?: unknown }).snapshots : undefined;
-    if (!Array.isArray(list)) {
-      throw new Error(`${HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
-    }
-    snapshots = list;
+    snapshots = checkedHistory(Buffer.from(encoded, 'base64').toString('utf8'), branch);
     fileSha = existing.data.sha;
   } catch (e) {
     if (!isNotFound(e)) throw e;
