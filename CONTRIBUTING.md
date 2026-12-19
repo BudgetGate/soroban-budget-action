@@ -41,6 +41,10 @@ CI rebuilds `dist/` and fails if any file in it is changed, added or missing com
 
 The `core-canary.yml` workflow builds `soroban-budget-core` from `main` every Monday and runs this Action against its fixtures on testnet. It never blocks pull requests. When it fails, check the run log: a core build failure points at core, an Action exit code 1 points at a regression in core or the Action, and exit code 2 points at wiring. Fix on `main` of the affected repo and re-run the workflow.
 
+## Version pins
+
+The README, `action.yml` and `examples/` pin a core release (`binary-version`) and an Action release (`@vX.Y.Z`). The `pin-check.yml` workflow runs `bash .github/scripts/pin_check.sh` every Wednesday and on pull requests that change those files. It fails with one line per stale pin, naming the file and line. Core pins are compared with core's latest release. Action pins are compared with the newest `vX.Y.Z` tag of this repository, so they only have to move after the maintainer has pushed the tag. When preparing release notes, run the script and move every pin it names in the same PR. An "API error" line means GitHub's API could not be read, not that a pin is stale: re-run the workflow.
+
 ## Malware scan
 
 Every PR is scanned with ClamAV, dependencies included. `python3 .github/scripts/check_files.py` also rejects what a virus scanner can miss:
