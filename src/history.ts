@@ -32,6 +32,43 @@ function isWriteConflict(e: unknown): boolean {
   return status === 409 || status === 422;
 }
 
+type Octokit = ReturnType<typeof github.getOctokit>;
+
+// readHistory returns the snapshots in HISTORY_FILE on the branch and the file's blob sha, or
+// undefined when the branch or the file does not exist. A file that is not a history throws.
+async function readHistory(octokit: Octokit, branch: string): Promise<{ snapshots: unknown[]; fileSha: string } | undefined> {
+  const { owner, repo } = github.context.repo;
+  let existing;
+  try {
+    existing = await octokit.rest.repos.getContent({ owner, repo, path: HISTORY_FILE, ref: branch });
+  } catch (e) {
+    if (isNotFound(e)) return undefined;
+    throw e;
+  }
+  if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
+    throw new Error(`${HISTORY_FILE} on ${branch} is not a file`);
+  }
+  // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
+  // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
+  let encoded = existing.data.content;
+  if (!encoded && existing.data.size > 0) {
+    const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
+    encoded = blob.data.content;
+  }
+  const parsed: unknown = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+  const list = typeof parsed === 'object' && parsed !== null ? (parsed as { snapshots?: unknown }).snapshots : undefined;
+  if (!Array.isArray(list)) {
+    throw new Error(`${HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
+  }
+  return { snapshots: list, fileSha: existing.data.sha };
+}
+
+// readHistorySnapshots returns the snapshots on the history branch, oldest first, or undefined
+// when the branch or HISTORY_FILE does not exist (#61: a baseline when the cache has none).
+export async function readHistorySnapshots(token: string, branch: string): Promise<unknown[] | undefined> {
+  return (await readHistory(github.getOctokit(token), branch))?.snapshots;
+}
+
 async function writeHistory(token: string, branch: string, snapshot: unknown): Promise<void> {
   const octokit = github.getOctokit(token);
   const { owner, repo } = github.context.repo;
@@ -54,32 +91,9 @@ async function writeHistory(token: string, branch: string, snapshot: unknown): P
     return;
   }
 
-  let snapshots: unknown[] = [];
-  let fileSha: string | undefined;
-  try {
-    const existing = await octokit.rest.repos.getContent({ owner, repo, path: HISTORY_FILE, ref: branch });
-    if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
-      throw new Error(`${HISTORY_FILE} on ${branch} is not a file`);
-    }
-    // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
-    // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
-    let encoded = existing.data.content;
-    if (!encoded && existing.data.size > 0) {
-      const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
-      encoded = blob.data.content;
-    }
-    const parsed: unknown = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-    const list = typeof parsed === 'object' && parsed !== null ? (parsed as { snapshots?: unknown }).snapshots : undefined;
-    if (!Array.isArray(list)) {
-      throw new Error(`${HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
-    }
-    snapshots = list;
-    fileSha = existing.data.sha;
-  } catch (e) {
-    if (!isNotFound(e)) throw e;
-  }
-
-  snapshots = [...snapshots, snapshot].slice(-HISTORY_LIMIT);
+  const existing = await readHistory(octokit, branch);
+  const fileSha = existing?.fileSha;
+  const snapshots = [...(existing?.snapshots ?? []), snapshot].slice(-HISTORY_LIMIT);
   const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
   await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: HISTORY_FILE, branch, message, content, sha: fileSha });
   core.info(`Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);

@@ -3,8 +3,9 @@ import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
-import { resolveBaseline, saveBaseline } from './baseline';
-import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
+import { StringDecoder } from 'string_decoder';
+import { measurementScope, resolveBaseline, saveBaseline } from './baseline';
+import { boundCommentBody, COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
@@ -146,7 +147,8 @@ export async function run(): Promise<void> {
       await markCommentInProgress(token);
     }
 
-    const baseline = await resolveBaseline(baselinePath, token, releaseBaseline);
+    const scope = measurementScope(fixturePath, newPath);
+    const baseline = await resolveBaseline(baselinePath, token, scope, releaseBaseline, historyBranch);
     // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
     try {
       const raw = fs.readFileSync(baseline.path, 'utf8');
@@ -170,23 +172,36 @@ export async function run(): Promise<void> {
     let output = '';
     let errorOutput = '';
 
+    // Core writes emoji (🆕, ❌), and a chunk can end inside one. A decoder per stream keeps the
+    // bytes of a split character until the rest arrives, where Buffer.toString() would write U+FFFD.
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     const options: exec.ExecOptions = {};
     options.listeners = {
       stdout: (data: Buffer) => {
-        output += data.toString();
+        output += stdoutDecoder.write(data);
       },
       stderr: (data: Buffer) => {
-        errorOutput += data.toString();
+        errorOutput += stderrDecoder.write(data);
       }
     };
 
     options.ignoreReturnCode = true;
 
-    // The snapshot core compares against the baseline; it becomes the next baseline on the default branch.
-    const snapshotPath = fixturePath ? 'new.json' : newPath || 'new.json';
+    // The snapshot core compares against the baseline; it becomes the next baseline on the default
+    // branch. A fixture run writes it under .budgetgate/, named by the measurement, so two steps in
+    // one job do not overwrite each other's (#65).
+    const snapshotPath = fixturePath ? `.budgetgate/snapshot-${scope}.json` : newPath || 'new.json';
+    if (fixturePath) {
+      fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+      core.info(`Core writes the measured snapshot to ${snapshotPath}.`);
+    }
     const args = coreArgs({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute });
 
     const exitCode = await exec.exec(binaryPath, args, options);
+    // Flush what the decoders still hold: bytes of a character core never finished.
+    output += stdoutDecoder.end();
+    errorOutput += stderrDecoder.end();
 
     // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
     // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
@@ -198,7 +213,7 @@ export async function run(): Promise<void> {
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
       await writeSummary(failedRunComment(exitCode, details));
       try {
-        await upsertReportComment(token, failedRunComment(exitCode, details));
+        await upsertReportComment(token, boundCommentBody(failedRunComment(exitCode, details), ''));
       } catch (e) {
         core.warning(`Could not update the PR comment: ${e}`);
       }
@@ -329,13 +344,15 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
+      // The job summary above has the full report; the comment is cut to GitHub's limit (#64).
+      const commentBody = boundCommentBody(report, output, details);
       let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
-        shouldComment = await reportChanged(token, report);
+        shouldComment = await reportChanged(token, commentBody);
       }
       if (shouldComment) {
         try {
-          await upsertReportComment(token, report);
+          await upsertReportComment(token, commentBody);
         } catch (e) {
           core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
         }
@@ -379,7 +396,7 @@ export async function run(): Promise<void> {
         }
       }
       if (shouldSaveBaseline(saveOn, baselineBranchList)) {
-        await saveBaseline(snapshotPath);
+        await saveBaseline(snapshotPath, scope);
         if (historyBranch && isDefaultBranchPush()) {
           try {
             await appendToHistory(token, historyBranch, snapshotPath);

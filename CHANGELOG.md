@@ -4,7 +4,15 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+- When the cache has no baseline and `history-branch` is set, a pull request compares against the base commit's snapshot in `history.json` on that branch, else its newest snapshot, and the comment says which. A missing or unreadable history, or a snapshot without `schema_version` and `functions`, falls through to the empty baseline with a warning (#61).
+
+### Fixed
+- Core's stdout and stderr are decoded with a `StringDecoder` per stream, so an emoji split across two output chunks no longer turns into U+FFFD in the comment or failure message (#63).
+- A report longer than GitHub's 65,536-character comment limit is cut at a row boundary, with a note linking the run whose job summary has the full report, so the comment is still posted and updated in place (#64).
+
 ### Changed
+- Each measurement has its own baseline cache entries (`budgetgate-baseline-<scope>-<sha>`, the scope named from `fixture-path`, else `new-path`), and a fixture run writes its snapshot to `.budgetgate/snapshot-<scope>.json`, so two Budget Gate steps in one workflow no longer overwrite each other's snapshot or baseline. Entries saved before this change are not used; the first pull request after upgrading may report no baseline, until the next default-branch push (#65).
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 
 ## [v0.2.4] - 2026-12-16

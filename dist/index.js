@@ -48836,14 +48836,18 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.BASE_BASELINE_PATH = exports.BASELINE_CACHE_PREFIX = exports.BASELINE_CACHE_PATH = void 0;
+exports.measurementScope = measurementScope;
+exports.baselineCachePrefix = baselineCachePrefix;
 exports.resolveBaseline = resolveBaseline;
 exports.saveBaseline = saveBaseline;
 const cache = __importStar(__nccwpck_require__(5116));
 const core = __importStar(__nccwpck_require__(37484));
 const exec = __importStar(__nccwpck_require__(95236));
 const github = __importStar(__nccwpck_require__(93228));
+const crypto = __importStar(__nccwpck_require__(76982));
 const fs = __importStar(__nccwpck_require__(79896));
 const path = __importStar(__nccwpck_require__(16928));
+const history_1 = __nccwpck_require__(98155);
 const committed_files_1 = __nccwpck_require__(39679);
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
 // always saved and restored at this one path. It uses '/' on every OS (Node and core accept it on
@@ -48853,6 +48857,20 @@ exports.BASELINE_CACHE_PATH = '.budgetgate/baseline.json';
 // never restore entries saved elsewhere. It changes nothing on Linux and macOS.
 const CROSS_OS_CACHE = true;
 exports.BASELINE_CACHE_PREFIX = 'budgetgate-baseline-';
+// measurementScope names one measurement (#65): its fixture-path, else the snapshot it compares
+// (new-path, default new.json). Two Budget Gate steps in one workflow measure different files, so
+// they get separate cache entries and snapshot paths. The core version is not part of it: a
+// different binary-version measures the same thing. The path is normalised so that
+// "./budget/fixture.json" and "budget/fixture.json" are the same measurement.
+function measurementScope(fixturePath, newPath) {
+    const id = path.posix.normalize((fixturePath || newPath || 'new.json').replace(/\\/g, '/')).replace(/^\.\//, '');
+    return crypto.createHash('sha256').update(id).digest('hex').substring(0, 12);
+}
+// baselineCachePrefix is the start of every cache key of one measurement. It ends in "-", so it
+// never matches another measurement's keys, or the unscoped keys saved before #65.
+function baselineCachePrefix(scope) {
+    return `${exports.BASELINE_CACHE_PREFIX}${scope}-`;
+}
 // A baseline with no functions: core then reports every function as new.
 const EMPTY_BASELINE = '{"schema_version":"2.0","functions":[]}\n';
 // Where the base commit's copy of a committed baseline file is written on pull requests.
@@ -48861,14 +48879,14 @@ exports.BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-async function resolveBaseline(baselinePath, token, releaseBaseline) {
+async function resolveBaseline(baselinePath, token, scope, releaseBaseline, historyBranch = '') {
     if (releaseBaseline) {
         const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
         if (fromRelease)
             return fromRelease;
     }
     if (!fs.existsSync(baselinePath)) {
-        return resolveCachedBaseline(baselinePath);
+        return resolveCachedBaseline(baselinePath, scope, token, historyBranch);
     }
     const pr = github.context.payload.pull_request;
     const tracked = pr ? await (0, committed_files_1.trackedPath)(baselinePath) : undefined;
@@ -48891,13 +48909,63 @@ async function resolveBaseline(baselinePath, token, releaseBaseline) {
         };
     }
     core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
-    const cached = await resolveCachedBaseline(baselinePath);
+    const cached = await resolveCachedBaseline(baselinePath, scope, token, historyBranch);
     const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
     return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
-async function resolveCachedBaseline(baselinePath) {
+// resolveHistoryBaseline writes a snapshot from HISTORY_FILE on the history branch to the baseline
+// path: the base commit's when the history has it, else the newest. It returns undefined, after a
+// warning, when the history cannot be read, is empty, or the chosen snapshot is not a baseline.
+async function resolveHistoryBaseline(token, branch, baseSha, cacheMiss) {
+    let snapshots;
+    try {
+        snapshots = await (0, history_1.readHistorySnapshots)(token, branch);
+    }
+    catch (e) {
+        core.warning(`Could not read ${history_1.HISTORY_FILE} on ${branch} for a baseline: ${e}`);
+        return undefined;
+    }
+    if (!snapshots || snapshots.length === 0) {
+        core.warning(`${cacheMiss} ${history_1.HISTORY_FILE} on ${branch} has no snapshot to use instead.`);
+        return undefined;
+    }
+    const exact = baseSha ? [...snapshots].reverse().find((s) => commitShaOf(s) === baseSha) : undefined;
+    const chosen = exact ?? snapshots[snapshots.length - 1];
+    const sha = commitShaOf(chosen);
+    const commit = sha ? `commit ${sha.substring(0, 7)}` : 'a snapshot with no commit';
+    const commitMd = sha ? `commit \`${sha.substring(0, 7)}\`` : 'a snapshot with no commit';
+    if (!isBaseline(chosen)) {
+        core.warning(`The snapshot of ${commit} in ${history_1.HISTORY_FILE} on ${branch} has no schema_version or functions, so it is not used as a baseline.`);
+        return undefined;
+    }
+    fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
+    // Written as read: the measurements are not changed.
+    fs.writeFileSync(exports.BASELINE_CACHE_PATH, `${JSON.stringify(chosen, null, 2)}\n`);
+    const source = `\`${history_1.HISTORY_FILE}\` on \`${branch}\``;
+    if (exact) {
+        core.info(`${cacheMiss} Using the snapshot of ${commit} from ${history_1.HISTORY_FILE} on ${branch}.`);
+        return { path: exports.BASELINE_CACHE_PATH, note: `> **Baseline restored from ${source}, ${commitMd}:** nothing was cached for the base commit, so this compares against its snapshot in the history.` };
+    }
+    core.warning(`${cacheMiss} ${history_1.HISTORY_FILE} on ${branch} has no snapshot of ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'the base commit'}; comparing against its newest, ${commit}.`);
+    return {
+        path: exports.BASELINE_CACHE_PATH,
+        note: `> **Baseline restored from ${source}, ${commitMd}, which is not the base commit${baseSha ? ` (\`${baseSha.substring(0, 7)}\`)` : ''}:** nothing was cached and the history has no snapshot of the base commit, so this compares against its newest snapshot. Changes made between the two commits show up in the deltas too.`,
+    };
+}
+function commitShaOf(snapshot) {
+    const sha = typeof snapshot === 'object' && snapshot !== null ? snapshot.commit_sha : undefined;
+    return typeof sha === 'string' ? sha : '';
+}
+// isBaseline is what core needs from a baseline: a schema_version and a functions array.
+function isBaseline(snapshot) {
+    if (typeof snapshot !== 'object' || snapshot === null)
+        return false;
+    const { schema_version: version, functions } = snapshot;
+    return typeof version === 'string' && version !== '' && Array.isArray(functions);
+}
+async function resolveCachedBaseline(baselinePath, scope, token, historyBranch) {
     const pr = github.context.payload.pull_request;
     const eventBaseSha = pr?.base?.sha ?? github.context.payload.before ?? '';
     // When the run checks out a merge commit, its second parent is the base commit that was actually
@@ -48917,9 +48985,11 @@ async function resolveCachedBaseline(baselinePath) {
     catch (e) {
         core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
     }
-    const exactKey = `${exports.BASELINE_CACHE_PREFIX}${baseSha}`;
+    const prefix = baselineCachePrefix(scope);
+    const exactKey = `${prefix}${baseSha}`;
+    let cacheMiss = `No baseline file at ${baselinePath} and no cached baseline.`;
     try {
-        const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [exports.BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
+        const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [prefix], undefined, CROSS_OS_CACHE);
         if (key) {
             core.info(`Restored baseline from cache entry ${key}.`);
             if (key === exactKey) {
@@ -48930,14 +49000,21 @@ async function resolveCachedBaseline(baselinePath) {
             core.warning(`No baseline was cached for ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'this run'}; comparing against ${key} instead.`);
             return {
                 path: exports.BASELINE_CACHE_PATH,
-                note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(exports.BASELINE_CACHE_PREFIX.length, exports.BASELINE_CACHE_PREFIX.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
+                note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(prefix.length, prefix.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
             };
         }
-        core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
     }
     catch (e) {
-        core.warning(`Could not restore the cached baseline: ${e}. Every function will show as new.`);
+        cacheMiss = `Could not restore the cached baseline: ${e}.`;
     }
+    // The history branch keeps every default-branch snapshot, so it still has one after GitHub
+    // evicted the cache entries (#61).
+    if (historyBranch) {
+        const fromHistory = await resolveHistoryBaseline(token, historyBranch, baseSha, cacheMiss);
+        if (fromHistory)
+            return fromHistory;
+    }
+    core.warning(`${cacheMiss} Every function will show as new.`);
     fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
     fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
     return {
@@ -48946,13 +49023,13 @@ async function resolveCachedBaseline(baselinePath) {
     };
 }
 // saveBaseline caches the snapshot that was just compared as the baseline for this commit.
-async function saveBaseline(snapshotPath) {
+async function saveBaseline(snapshotPath, scope) {
     try {
         if (path.resolve(snapshotPath) !== path.resolve(exports.BASELINE_CACHE_PATH)) {
             fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
             fs.copyFileSync(snapshotPath, exports.BASELINE_CACHE_PATH);
         }
-        const key = `${exports.BASELINE_CACHE_PREFIX}${github.context.sha}`;
+        const key = `${baselineCachePrefix(scope)}${github.context.sha}`;
         const cacheId = await cache.saveCache([exports.BASELINE_CACHE_PATH], key, undefined, CROSS_OS_CACHE);
         core.info(`Saved baseline to cache entry ${key} (id ${cacheId}).`);
     }
@@ -49046,7 +49123,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.COMMENT_MARKER = void 0;
+exports.COMMENT_LIMIT = exports.COMMENT_MARKER = void 0;
 exports.ownCommentMatcher = ownCommentMatcher;
 exports.commentFooter = commentFooter;
 exports.upsertReportComment = upsertReportComment;
@@ -49055,6 +49132,7 @@ exports.reportChanged = reportChanged;
 exports.markCommentInProgress = markCommentInProgress;
 exports.parsePrHistory = parsePrHistory;
 exports.renderPrHistory = renderPrHistory;
+exports.boundCommentBody = boundCommentBody;
 exports.failedRunComment = failedRunComment;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49190,6 +49268,37 @@ function renderPrHistory(entries) {
         return '';
     const rows = entries.map((e) => `| \`${e.commit.substring(0, 7)}\` | ${e.cpu === null ? 'unknown' : e.cpu} | ${e.result} |`).join('\n');
     return `<details><summary>Recent runs</summary>\n\n| Commit | CPU | Result |\n|---|---:|---|\n${rows}\n\n</details>`;
+}
+// GitHub rejects issue comment bodies over 65,536 characters (#64). A longer report is cut to a
+// little under the limit, leaving room for the note that says so.
+exports.COMMENT_LIMIT = 65536;
+const TRUNCATED_LENGTH = exports.COMMENT_LIMIT - 512;
+// boundCommentBody returns the body unchanged when GitHub accepts it. Otherwise it drops rows from
+// the end of `report` (core's table, which is inside `body`) and says the full report is in the job
+// summary. The marker line, the badge, the PR history data and the footer are kept, so the comment
+// is still found and updated in place.
+function boundCommentBody(body, report, details) {
+    if (body.length <= exports.COMMENT_LIMIT)
+        return body;
+    const { serverUrl, repo, runId } = github.context;
+    const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
+    const note = `\n\n> ✂️ **Report truncated:** it is longer than GitHub's ${exports.COMMENT_LIMIT.toLocaleString('en-US')}-character comment limit, so some rows are not shown here. The full report is in the job summary of the [workflow run](${runUrl}).`;
+    const at = report ? body.indexOf(report) : -1;
+    if (at >= 0) {
+        const room = TRUNCATED_LENGTH - (body.length - report.length) - note.length;
+        if (room > 0) {
+            return body.slice(0, at) + wholeLines(report, room) + note + body.slice(at + report.length);
+        }
+    }
+    // The rest of the body alone is too long: keep whole lines from the top, marker first.
+    return wholeLines(body, TRUNCATED_LENGTH - note.length) + note;
+}
+// wholeLines returns the longest run of complete lines from the start of text within max characters.
+function wholeLines(text, max) {
+    if (text.length <= max)
+        return text;
+    const cut = text.lastIndexOf('\n', max);
+    return cut > 0 ? text.slice(0, cut) : '';
 }
 function failedRunComment(exitCode, details) {
     const { serverUrl, repo, runId } = github.context;
@@ -49557,6 +49666,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
 exports.appendToHistory = appendToHistory;
+exports.readHistorySnapshots = readHistorySnapshots;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
 const fs = __importStar(__nccwpck_require__(79896));
@@ -49588,6 +49698,41 @@ function isWriteConflict(e) {
     const status = typeof e === 'object' && e !== null ? e.status : undefined;
     return status === 409 || status === 422;
 }
+// readHistory returns the snapshots in HISTORY_FILE on the branch and the file's blob sha, or
+// undefined when the branch or the file does not exist. A file that is not a history throws.
+async function readHistory(octokit, branch) {
+    const { owner, repo } = github.context.repo;
+    let existing;
+    try {
+        existing = await octokit.rest.repos.getContent({ owner, repo, path: exports.HISTORY_FILE, ref: branch });
+    }
+    catch (e) {
+        if ((0, errors_1.isNotFound)(e))
+            return undefined;
+        throw e;
+    }
+    if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
+        throw new Error(`${exports.HISTORY_FILE} on ${branch} is not a file`);
+    }
+    // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
+    // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
+    let encoded = existing.data.content;
+    if (!encoded && existing.data.size > 0) {
+        const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
+        encoded = blob.data.content;
+    }
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+    const list = typeof parsed === 'object' && parsed !== null ? parsed.snapshots : undefined;
+    if (!Array.isArray(list)) {
+        throw new Error(`${exports.HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
+    }
+    return { snapshots: list, fileSha: existing.data.sha };
+}
+// readHistorySnapshots returns the snapshots on the history branch, oldest first, or undefined
+// when the branch or HISTORY_FILE does not exist (#61: a baseline when the cache has none).
+async function readHistorySnapshots(token, branch) {
+    return (await readHistory(github.getOctokit(token), branch))?.snapshots;
+}
 async function writeHistory(token, branch, snapshot) {
     const octokit = github.getOctokit(token);
     const { owner, repo } = github.context.repo;
@@ -49609,33 +49754,9 @@ async function writeHistory(token, branch, snapshot) {
         core.info(`Created branch ${branch} with ${exports.HISTORY_FILE} (1 snapshot).`);
         return;
     }
-    let snapshots = [];
-    let fileSha;
-    try {
-        const existing = await octokit.rest.repos.getContent({ owner, repo, path: exports.HISTORY_FILE, ref: branch });
-        if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
-            throw new Error(`${exports.HISTORY_FILE} on ${branch} is not a file`);
-        }
-        // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
-        // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
-        let encoded = existing.data.content;
-        if (!encoded && existing.data.size > 0) {
-            const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
-            encoded = blob.data.content;
-        }
-        const parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-        const list = typeof parsed === 'object' && parsed !== null ? parsed.snapshots : undefined;
-        if (!Array.isArray(list)) {
-            throw new Error(`${exports.HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
-        }
-        snapshots = list;
-        fileSha = existing.data.sha;
-    }
-    catch (e) {
-        if (!(0, errors_1.isNotFound)(e))
-            throw e;
-    }
-    snapshots = [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
+    const existing = await readHistory(octokit, branch);
+    const fileSha = existing?.fileSha;
+    const snapshots = [...(existing?.snapshots ?? []), snapshot].slice(-exports.HISTORY_LIMIT);
     const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
     await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.HISTORY_FILE, branch, message, content, sha: fileSha });
     core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
@@ -49691,6 +49812,7 @@ const github = __importStar(__nccwpck_require__(93228));
 const exec = __importStar(__nccwpck_require__(95236));
 const fs = __importStar(__nccwpck_require__(79896));
 const path = __importStar(__nccwpck_require__(16928));
+const string_decoder_1 = __nccwpck_require__(13193);
 const baseline_1 = __nccwpck_require__(89860);
 const comment_1 = __nccwpck_require__(62246);
 const committed_files_1 = __nccwpck_require__(39679);
@@ -49827,7 +49949,8 @@ async function run() {
         if (github.context.payload.pull_request && commentMode === 'always') {
             await (0, comment_1.markCommentInProgress)(token);
         }
-        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline);
+        const scope = (0, baseline_1.measurementScope)(fixturePath, newPath);
+        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, scope, releaseBaseline, historyBranch);
         // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
         try {
             const raw = fs.readFileSync(baseline.path, 'utf8');
@@ -49850,20 +49973,33 @@ async function run() {
         core.info(`Running Soroban Budget Guard Core against ${baseline.path}`);
         let output = '';
         let errorOutput = '';
+        // Core writes emoji (🆕, ❌), and a chunk can end inside one. A decoder per stream keeps the
+        // bytes of a split character until the rest arrives, where Buffer.toString() would write U+FFFD.
+        const stdoutDecoder = new string_decoder_1.StringDecoder('utf8');
+        const stderrDecoder = new string_decoder_1.StringDecoder('utf8');
         const options = {};
         options.listeners = {
             stdout: (data) => {
-                output += data.toString();
+                output += stdoutDecoder.write(data);
             },
             stderr: (data) => {
-                errorOutput += data.toString();
+                errorOutput += stderrDecoder.write(data);
             }
         };
         options.ignoreReturnCode = true;
-        // The snapshot core compares against the baseline; it becomes the next baseline on the default branch.
-        const snapshotPath = fixturePath ? 'new.json' : newPath || 'new.json';
+        // The snapshot core compares against the baseline; it becomes the next baseline on the default
+        // branch. A fixture run writes it under .budgetgate/, named by the measurement, so two steps in
+        // one job do not overwrite each other's (#65).
+        const snapshotPath = fixturePath ? `.budgetgate/snapshot-${scope}.json` : newPath || 'new.json';
+        if (fixturePath) {
+            fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+            core.info(`Core writes the measured snapshot to ${snapshotPath}.`);
+        }
         const args = (0, core_args_1.coreArgs)({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute });
         const exitCode = await exec.exec(binaryPath, args, options);
+        // Flush what the decoders still hold: bytes of a character core never finished.
+        output += stdoutDecoder.end();
+        errorOutput += stderrDecoder.end();
         // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
         // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
         if (exitCode !== 0 && exitCode !== 1) {
@@ -49874,7 +50010,7 @@ async function run() {
             const details = { commitSha: github.context.sha, coreVersion };
             await writeSummary((0, comment_1.failedRunComment)(exitCode, details));
             try {
-                await (0, comment_1.upsertReportComment)(token, (0, comment_1.failedRunComment)(exitCode, details));
+                await (0, comment_1.upsertReportComment)(token, (0, comment_1.boundCommentBody)((0, comment_1.failedRunComment)(exitCode, details), ''));
             }
             catch (e) {
                 core.warning(`Could not update the PR comment: ${e}`);
@@ -50013,13 +50149,15 @@ async function run() {
         if (github.context.payload.pull_request) {
             // A pull request from a fork gets a read-only token, so the comment fails there. That must
             // not fail the check: the result is decided by core's exit code below.
+            // The job summary above has the full report; the comment is cut to GitHub's limit (#64).
+            const commentBody = (0, comment_1.boundCommentBody)(report, output, details);
             let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
             if (shouldComment && commentMode === 'on-change') {
-                shouldComment = await (0, comment_1.reportChanged)(token, report);
+                shouldComment = await (0, comment_1.reportChanged)(token, commentBody);
             }
             if (shouldComment) {
                 try {
-                    await (0, comment_1.upsertReportComment)(token, report);
+                    await (0, comment_1.upsertReportComment)(token, commentBody);
                 }
                 catch (e) {
                     core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
@@ -50070,7 +50208,7 @@ async function run() {
                 }
             }
             if (shouldSaveBaseline(saveOn, baselineBranchList)) {
-                await (0, baseline_1.saveBaseline)(snapshotPath);
+                await (0, baseline_1.saveBaseline)(snapshotPath, scope);
                 if (historyBranch && isDefaultBranchPush()) {
                     try {
                         await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
