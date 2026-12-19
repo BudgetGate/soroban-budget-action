@@ -80,6 +80,8 @@ jobs:
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
 
+Inputs are checked before anything is downloaded or run. `binary-version` must be a release version such as `0.2.8` (no leading `v`) or `latest`; the file at `fixture-path`, or else at `new-path` (default `new.json`), must exist. `rpc-url` without `fixture-path` is ignored with a warning, and so is a `baseline-path` that is a directory.
+
 ## Outputs
 
 | Output | Description |

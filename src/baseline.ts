@@ -36,7 +36,8 @@ export async function resolveBaseline(baselinePath: string, token: string, relea
     const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
     if (fromRelease) return fromRelease;
   }
-  if (!fs.existsSync(baselinePath)) {
+  // A directory or other non-file at baseline-path is not a baseline (validateInputs warns).
+  if (!fs.existsSync(baselinePath) || !fs.statSync(baselinePath).isFile()) {
     return resolveCachedBaseline(baselinePath);
   }
   const pr = github.context.payload.pull_request;

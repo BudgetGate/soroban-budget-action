@@ -44,6 +44,11 @@ jobs:
         name: dist
         path: dist/
 
+    # An ESM-only dependency cannot be required from this CommonJS bundle (A5, A21). Loading the
+    # bundle does not run the Action: src/index.ts only calls run() as the main module.
+    - name: Bundle loads its dependencies from CommonJS
+      run: node .github/scripts/check_commonjs.mjs
+
     - run: npm test
 
     - name: Report bundle size
@@ -92,6 +97,8 @@ jobs:
       run: |
         node __tests__/e2e/build-fake-core.js
         echo '{"schema_version":"2.0","functions":[]}' > baseline.json
+        # The Action checks that the fixture exists before running core; the fake core ignores it.
+        echo '{"calls":[]}' > fixture.json
 
     # The second and third runs are meant to fail; the last step checks that they did.
     - name: Core passes
