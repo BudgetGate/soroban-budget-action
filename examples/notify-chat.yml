@@ -1,0 +1,118 @@
+name: Notify chat on Soroban budget regression
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Print the message without sending it to the webhook'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  budget-and-notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Soroban resource budgets
+        id: budget
+        continue-on-error: true
+        uses: BudgetGate/soroban-budget-action@v0
+        with:
+          baseline-path: baseline.json
+          fixture-path: fixture.json
+
+      - name: Notify chat (Slack, Discord, or Teams/JSON webhook)
+        if: always()
+        env:
+          WEBHOOK_URL: ${{ secrets.CHAT_WEBHOOK_URL }}
+          WEBHOOK_TYPE: ${{ vars.CHAT_WEBHOOK_TYPE || 'slack' }} # slack | discord | teams | json
+          DRY_RUN: ${{ inputs.dry_run || vars.NOTIFY_DRY_RUN || 'false' }}
+          BUDGET_OUTCOME: ${{ steps.budget.outcome }}
+          REGRESSION_DETECTED: ${{ steps.budget.outputs.regression_detected }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+
+          # Determine status: regression, failure, or recovery (first pass after a failed run).
+          STATUS="pass"
+          if [ "$REGRESSION_DETECTED" = "true" ]; then
+            STATUS="regression"
+          elif [ "$BUDGET_OUTCOME" != "success" ]; then
+            STATUS="failure"
+          else
+            # Check if the previous run on this branch failed (recovery).
+            PREV_CONCLUSION=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$REPO/actions/workflows/${{ github.workflow }}/runs?branch=${{ github.ref_name }}&per_page=2" \
+              | python3 -c "import sys,json; runs=json.load(sys.stdin).get('workflow_runs',[]); print(runs[1]['conclusion'] if len(runs)>1 and runs[1].get('conclusion') else '')" || true)
+            if [ "$PREV_CONCLUSION" = "failure" ]; then
+              STATUS="recovery"
+            fi
+          fi
+
+          if [ "$STATUS" = "pass" ]; then
+            echo "Budget check passed with no prior regression; nothing to notify."
+            exit 0
+          fi
+
+          # Build safe JSON payload (sanitizes @mentions and escapes control characters).
+          export STATUS
+          PAYLOAD=$(python3 - <<'PY'
+          import json, os, re
+
+          status = os.environ["STATUS"] if "STATUS" in os.environ else ""
+          repo = os.environ["REPO"]
+          sha = os.environ["SHA"][:7]
+          run_url = os.environ["RUN_URL"]
+          raw_msg = (os.environ.get("COMMIT_MSG") or "").splitlines()[0][:120]
+          # Prevent channel-wide mentions or Slack/Discord formatting injection.
+          safe_msg = re.sub(r"@(everyone|here|channel)", "@\u200b\\1", raw_msg)
+          safe_msg = safe_msg.replace("<!", "<\u200b!").replace("<@", "<\u200b@")
+
+          if status == "regression":
+              title = f":warning: Soroban budget regression on {repo}"
+          elif status == "failure":
+              title = f":x: Soroban budget check failed on {repo}"
+          else:
+              title = f":white_check_mark: Soroban budget recovered on {repo}"
+
+          text = f"{title}\nCommit: `{sha}` — {safe_msg}\nRun: {run_url}"
+          wtype = os.environ.get("WEBHOOK_TYPE", "slack").lower()
+          if wtype == "discord":
+              body = {"content": text, "allowed_mentions": {"parse": []}}
+          elif wtype == "teams":
+              body = {"@type": "MessageCard", "summary": title, "text": text}
+          else:
+              body = {"text": text}
+          print(json.dumps(body))
+          PY
+          )
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "DRY_RUN=true; payload would be:"
+            echo "$PAYLOAD"
+            exit 0
+          fi
+
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::warning::CHAT_WEBHOOK_URL secret is not set; skipping chat notification."
+            exit 0
+          fi
+
+          if ! curl -fsS -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$WEBHOOK_URL" >/dev/null; then
+            echo "::warning::Chat webhook request failed; continuing without failing the budget check."
+          fi
+
+      - name: Enforce budget check outcome
+        if: steps.budget.outcome == 'failure'
+        run: exit 1
