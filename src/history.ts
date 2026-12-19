@@ -7,16 +7,32 @@ import { isNotFound } from './errors';
 export const HISTORY_FILE = 'history.json';
 // Older snapshots are dropped so the file stays small enough to fetch from a browser.
 export const HISTORY_LIMIT = 200;
+export const HISTORY_MAX_LIMIT = 2000;
+
+export function parseHistoryLimit(value: string): number {
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed === 'default') {
+    return HISTORY_LIMIT;
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`history-limit must be a whole number from 1 to ${HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > HISTORY_MAX_LIMIT) {
+    throw new Error(`history-limit must be a whole number from 1 to ${HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+  }
+  return parsed;
+}
 
 // appendToHistory adds the snapshot to HISTORY_FILE on the history branch. A missing branch is
 // created with no parent commit, so it shares no history with the code branches.
-export async function appendToHistory(token: string, branch: string, snapshotPath: string): Promise<void> {
+export async function appendToHistory(token: string, branch: string, snapshotPath: string, limit: number = HISTORY_LIMIT): Promise<void> {
   const snapshot: unknown = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
   // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
   // file sha, 422 for a branch that now exists), so it reads the history again and retries.
   for (let attempt = 1; ; attempt++) {
     try {
-      await writeHistory(token, branch, snapshot);
+      await writeHistory(token, branch, snapshot, limit);
       return;
     } catch (e) {
       if (!isWriteConflict(e) || attempt >= HISTORY_WRITE_ATTEMPTS) throw e;
@@ -32,7 +48,7 @@ function isWriteConflict(e: unknown): boolean {
   return status === 409 || status === 422;
 }
 
-async function writeHistory(token: string, branch: string, snapshot: unknown): Promise<void> {
+async function writeHistory(token: string, branch: string, snapshot: unknown, limit: number = HISTORY_LIMIT): Promise<void> {
   const octokit = github.getOctokit(token);
   const { owner, repo } = github.context.repo;
   const message = `Add Budget Gate snapshot for ${github.context.sha.substring(0, 7)}`;
@@ -79,8 +95,11 @@ async function writeHistory(token: string, branch: string, snapshot: unknown): P
     if (!isNotFound(e)) throw e;
   }
 
-  snapshots = [...snapshots, snapshot].slice(-HISTORY_LIMIT);
+  const combined = [...snapshots, snapshot];
+  const dropped = Math.max(0, combined.length - limit);
+  snapshots = combined.slice(-limit);
   const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
   await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: HISTORY_FILE, branch, message, content, sha: fileSha });
-  core.info(`Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+  const droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
+  core.info(`Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
 }

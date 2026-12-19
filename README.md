@@ -79,6 +79,7 @@ jobs:
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
+| `history-limit` | No | `200` | Maximum number of snapshots to keep in `history.json` (whole number from `1` to `2000`). Lowering it trims older snapshots on the next write and logs how many were dropped. Roughly 200 snapshots of a 20-function contract are ~1 MB. |
 
 ## Outputs
 
@@ -115,3 +116,11 @@ See [SECURITY.md](SECURITY.md).
 ## License
 
 [MIT](LICENSE)
+
+## Verifying a release
+
+Every tagged release attests `dist/**` with `actions/attest-build-provenance`. To verify a tagged version's bundled code against its source commit:
+
+```bash
+gh attestation verify dist/index.js --repo BudgetGate/soroban-budget-action
+```
