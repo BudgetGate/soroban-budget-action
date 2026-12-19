@@ -49557,6 +49557,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
 exports.appendToHistory = appendToHistory;
+exports.canWriteHistory = canWriteHistory;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
 const fs = __importStar(__nccwpck_require__(79896));
@@ -49635,10 +49636,37 @@ async function writeHistory(token, branch, snapshot) {
         if (!(0, errors_1.isNotFound)(e))
             throw e;
     }
-    snapshots = [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
+    // A re-run of a default-branch run measures the same commit again (#75). Its snapshot replaces
+    // the trailing entry for that commit, so one commit is never charted twice. Only the last entry is
+    // compared, and a snapshot without a commit (--new mode, schema 1.0) is always appended.
+    const sha = commitShaOf(snapshot);
+    const replaces = sha !== '' && snapshots.length > 0 && commitShaOf(snapshots[snapshots.length - 1]) === sha;
+    snapshots = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
     const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
     await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.HISTORY_FILE, branch, message, content, sha: fileSha });
-    core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+    core.info(replaces
+        ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${exports.HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots).`
+        : `Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+}
+// commitShaOf reads a snapshot's top-level commit_sha, or '' when it has none.
+function commitShaOf(snapshot) {
+    const sha = typeof snapshot === 'object' && snapshot !== null ? snapshot.commit_sha : undefined;
+    return typeof sha === 'string' ? sha : '';
+}
+// canWriteHistory asks the repository API whether the token can push (#74). It returns undefined
+// when that cannot be told: no permissions in the answer, or the request failed. It never throws.
+async function canWriteHistory(token) {
+    try {
+        const octokit = github.getOctokit(token);
+        const { data } = await octokit.rest.repos.get(github.context.repo);
+        const push = data.permissions?.push;
+        return typeof push === 'boolean' ? push : undefined;
+    }
+    catch (e) {
+        const status = typeof e === 'object' && e !== null ? e.status : undefined;
+        core.info(`Could not check whether the token can write ${exports.HISTORY_FILE}${status ? ` (HTTP ${status})` : ''}; the write is tried as usual.`);
+        return undefined;
+    }
 }
 
 
@@ -49794,6 +49822,15 @@ async function run() {
         }
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
+        }
+        // Warn before measuring when the history write is bound to fail (#74). Only checked when the
+        // history would be written, so the common case makes no extra API call.
+        let historyWritable;
+        if (historyBranch && token && isDefaultBranchPush()) {
+            historyWritable = await (0, history_1.canWriteHistory)(token);
+            if (historyWritable === false) {
+                core.warning(`history-branch is set to ${historyBranch}, but the token cannot write to this repository, so ${history_1.HISTORY_FILE} will not be updated. Grant it in the workflow: permissions: contents: write`);
+            }
         }
         // Default binary-version comes from action.yml (0.2.8, the tested core).
         // Download binary if version is specified
@@ -50071,7 +50108,7 @@ async function run() {
             }
             if (shouldSaveBaseline(saveOn, baselineBranchList)) {
                 await (0, baseline_1.saveBaseline)(snapshotPath);
-                if (historyBranch && isDefaultBranchPush()) {
+                if (historyBranch && isDefaultBranchPush() && historyWritable !== false) {
                     try {
                         await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
                     }

@@ -44,6 +44,12 @@ permissions:
   contents: read
   pull-requests: write
 
+# One run per pull request: a newer push cancels the older run, so two runs cannot both post a
+# comment. Pushes are grouped by commit, so a default-branch run (and its baseline) is never dropped.
+concurrency:
+  group: budget-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   budget:
     runs-on: ubuntu-latest
