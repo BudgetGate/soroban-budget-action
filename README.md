@@ -29,7 +29,7 @@ Short steps:
 
 You need a [fixture](https://budgetgate.github.io/docs/core/api-reference#fixture-format): a JSON list of signed or `--build-only` transactions that call a deployed contract, for example `budget/fixture.json`.
 
-**A fixture measures whatever contract it calls.** If it calls a contract you deployed once, a pull request that changes the contract's code is measured on the old deployment and shows no change. To measure each commit's own code, build and deploy it in the workflow first and write the fixture against that deployment: see [Measure each commit's contract code](#measure-each-commits-contract-code). The workflow below suits a committed fixture.
+**A fixture measures whatever contract it calls.** If it calls a contract you deployed once, a pull request that changes the contract's code is measured on the old deployment and shows no change. To measure each commit's own code, build and deploy it in the workflow first and write the fixture against that deployment: see [Measure each commit's contract code](#measure-each-commits-contract-code). The workflow below suits a committed fixture. On a pull request that changes `.rs` files while a committed `fixture-path` stays unchanged, the report says that the new code was probably not measured (`stale-fixture-note: false` turns this off).
 
 ```yaml
 name: Budget Gate
@@ -78,6 +78,11 @@ jobs:
 | `binary-version` | No | — | Core release to download, for example `0.2.8`. Linux, macOS and Windows runners on x64 or arm64 with core releases after v0.2.1; Linux x64 only with v0.2.1 and earlier. |
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
+| `stale-fixture-note` | No | `true` | On a pull request that changes `.rs` files while the committed `fixture-path` is unchanged, the report notes that the new code was probably not measured, with a link to measuring each commit's code. A fixture written during the job (not tracked by git) never causes the note. If the changed files cannot be listed, the check is skipped with a log line. The result never changes. `false` turns it off. |
+| `benchmark-path` | No | — (off) | Writes the measurements to this file for benchmark tracking tools: a JSON list with one `{ "name": "<function> - <metric>", "unit": ..., "value": ... }` for each function and metric (CPU instructions, memory, read and write bytes, read and write entries), where smaller is better. A value core did not report is left out, never written as zero. Written when core exits `0` or `1`; the snapshot itself does not change. See [`examples/benchmark-tracking.yml`](examples/benchmark-tracking.yml) for github-action-benchmark (`tool: customSmallerIsBetter`). |
+| `part-name` | No | — | Makes this job one part of a combined report: the step writes a part file (output `part-path`) with its result and report instead of commenting. See [One comment for several jobs](#one-comment-for-several-jobs). |
+| `combine-parts` | No | — | A folder with the part files of several jobs. The step runs no core and writes one comment and one job summary. |
+| `expected-parts` | No | — | With `combine-parts`: comma-separated part names that must be there. A part without a file is shown as missing. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
 
 ## Outputs
@@ -85,6 +90,20 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
+| `part-path` | With `part-name`: the part file to upload as an artifact for the combining job. |
+| `benchmark-path` | Absolute path of the file written for `benchmark-path`. Empty when the input is off, when core could not compare, or when the snapshot could not be read (a warning). |
+
+### One comment for several jobs
+
+Repositories that measure contracts in parallel jobs can post one comment for all of them, instead of one per job. [`examples/combined-report.yml`](examples/combined-report.yml) shows the whole workflow:
+
+1. Each measuring job sets `part-name`. It writes its result and report to a part file instead of commenting, and uploads it with `actions/upload-artifact` under `if: always()`.
+2. A last job with `needs:` and `if: always()` downloads all parts and runs the Action with `combine-parts` (and `expected-parts`). It runs no core, and only this job needs `pull-requests: write`.
+
+- **Overall result:** the worst part, from each job's recorded result (core's exit code), never from the report text. A failed or missing part ranks above a regression, and a regression above a pass. The combining step fails unless every part passed.
+- **Order and folding:** parts are ordered by name. Passing parts are folded in `<details>`, and the others are open.
+- **Missing parts:** a part named in `expected-parts` that has no file is shown as missing, not as a pass.
+- **Size:** when the comment would be longer than GitHub's 65,536 characters, passing parts lose their report first, keeping their heading and result. Then the other reports are cut to an equal share, each with a note that the full report is in that job's summary. The job summary uses the same rule with its 1 MiB limit.
 
 ## Examples
 

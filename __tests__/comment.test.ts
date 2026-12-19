@@ -6,7 +6,7 @@ import { BOT, mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateCo
 
 describe('soroban-budget-action', () => {
   it('creates the report comment with the hidden marker when the PR has none', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     mockPaginate.mockResolvedValue([{ id: 7, body: 'Looks good to me' }]);
     mockExec.mockResolvedValue(0);
 
@@ -23,7 +23,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('updates the existing report comment instead of posting a new one', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     mockPaginate.mockResolvedValue([
       { id: 7, body: 'Looks good to me' },
       { id: 42, user: BOT, body: `${COMMENT_MARKER}
@@ -50,7 +50,7 @@ old report` },
   });
 
   it('does not update a marker comment that someone else wrote', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     mockPaginate.mockResolvedValue([{ id: 9, user: { login: 'mallory', type: 'User' }, body: `${COMMENT_MARKER} not a report` }]);
     mockExec.mockResolvedValue(0);
 
@@ -61,7 +61,7 @@ old report` },
   });
 
   it('updates the comment of the user behind a personal token', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     const getAuthenticated = jest.fn().mockResolvedValue({ data: { login: 'maintainer' } });
     (github.getOctokit as jest.Mock).mockReturnValue({
       paginate: mockPaginate,
@@ -83,7 +83,7 @@ old report` },
     ['passes', 0, false],
     ['still fails on a regression', 1, true],
   ])('only warns when the comment cannot be posted (fork PR) and %s', async (_label, exitCode, fails) => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     mockCreateComment.mockRejectedValue(Object.assign(new Error('Resource not accessible by integration'), { status: 403 }));
     mockExec.mockImplementation(async (cmd, args, options) => {
       options?.listeners?.stdout?.(Buffer.from('| f | CPUInstructions |'));
@@ -103,7 +103,7 @@ old report` },
   });
 
   it('writes the failed-run note, without core\'s stderr, to the job summary after a core error', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     mockExec.mockImplementation(async (cmd, args, options) => {
       options?.listeners?.stderr?.(Buffer.from('Error reading network caps from https://rpc.example/key-123'));
       return 2;
@@ -117,7 +117,7 @@ old report` },
   });
 
   it('writes the report to the job summary outside a pull request too', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     Object.defineProperty(github, 'context', {
       value: { payload: {}, repo: { owner: 'test-owner', repo: 'test-repo' } },
       writable: true,
@@ -133,7 +133,7 @@ old report` },
   });
 
   it('replaces an earlier report with the failed-run note when core fails', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     mockPaginate.mockResolvedValue([{ id: 42, user: BOT, body: `${COMMENT_MARKER}
 ![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Passing-success)
 old report` }]);
@@ -154,7 +154,7 @@ old report` }]);
   });
 
   it('still fails with core\'s error when the failed-run comment cannot be posted', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     mockPaginate.mockRejectedValue(new Error('Resource not accessible by integration'));
     mockExec.mockResolvedValue(2);
 
@@ -166,7 +166,7 @@ old report` }]);
   });
 
   it('does not comment after a core failure outside a pull request', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     Object.defineProperty(github, 'context', {
       value: { payload: {}, repo: { owner: 'test-owner', repo: 'test-repo' }, serverUrl: 'https://github.com', runId: 987 },
       writable: true,
@@ -181,7 +181,7 @@ old report` }]);
   });
 
   it('skips comment creation when not in a PR context', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' || name === 'part-name' || name === 'combine-parts' || name === 'expected-parts' || name === 'benchmark-path' || name === 'stale-fixture-note' ? '' : 'default'));
     
     // Remove PR context
     Object.defineProperty(github, 'context', {

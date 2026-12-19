@@ -4,6 +4,12 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+- Inputs `part-name`, `combine-parts` and `expected-parts`: parallel jobs write parts, and one job combines them into one comment and summary with the worst result, parts ordered by name, passing parts folded, missing parts shown, and the size limit respected (#212).
+- Input and output `benchmark-path`: the measurements as a `{ name, unit, value }` list for benchmark tracking tools such as github-action-benchmark, leaving out values core did not report, with an example workflow (#214).
+- A note in the report when a pull request changes Rust files but a committed fixture is unchanged, so it still calls an old deployment; input `stale-fixture-note` turns it off (#213).
+- Workflow `pin-check.yml`: fails weekly, and on pull requests that change a pin, when a documented core or Action version pin is behind the latest release (#80).
+
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 

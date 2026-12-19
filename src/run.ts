@@ -9,6 +9,9 @@ import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
+import { staleFixtureNote } from './stale-fixture';
+import { writeBenchmark } from './benchmark';
+import { parsePartName, runCombine, writePart } from './combine';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -72,8 +75,17 @@ export function isTruthy(value: string): boolean {
 }
 
 export async function run(): Promise<void> {
+  // Set once part-name is read, so a run that stops later still leaves a failed part (#212).
+  let partName = '';
   try {
     const token = core.getInput('github-token');
+    // The combining job of several parts runs no core: it only writes the one comment and summary.
+    const combineDir = core.getInput('combine-parts').trim();
+    if (combineDir) {
+      await runCombine(token, combineDir, core.getInput('expected-parts'));
+      return;
+    }
+    partName = parsePartName(core.getInput('part-name'));
     const baselinePath = core.getInput('baseline-path') || 'baseline.json';
     const newPath = core.getInput('new-path');
     const fixturePath = core.getInput('fixture-path');
@@ -100,6 +112,8 @@ export async function run(): Promise<void> {
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const benchmarkPath = core.getInput('benchmark-path').trim();
+    const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -142,7 +156,7 @@ export async function run(): Promise<void> {
 
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
-    if (github.context.payload.pull_request && commentMode === 'always') {
+    if (github.context.payload.pull_request && commentMode === 'always' && !partName) {
       await markCommentInProgress(token);
     }
 
@@ -197,6 +211,10 @@ export async function run(): Promise<void> {
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
       await writeSummary(failedRunComment(exitCode, details));
+      if (partName) {
+        writePart(partName, 'failed', failedRunComment(exitCode, details));
+        return;
+      }
       try {
         await upsertReportComment(token, failedRunComment(exitCode, details));
       } catch (e) {
@@ -209,6 +227,10 @@ export async function run(): Promise<void> {
     }
 
     const hasRegression = exitCode === 1;
+    // Core wrote the snapshot when it exited 0 or 1; it is read, never changed.
+    if (benchmarkPath) {
+      writeBenchmark(snapshotPath, benchmarkPath);
+    }
     core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
 
     // With execute, exit 1 can also mean a call failed on the network; the report says which.
@@ -259,7 +281,9 @@ export async function run(): Promise<void> {
     const overrideNote = acceptedOverride
       ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
       : '';
-    const note = baseline.note ? `${baseline.note}\n\n` : '';
+    const staleNote = staleFixtureCheck ? await staleFixtureNote(token, fixturePath) : '';
+    const notes = [baseline.note, staleNote].filter(Boolean).join('\n\n');
+    const note = notes ? `${notes}\n\n` : '';
     // PR history (#119): read the previous comment's hidden data and append this run.
     let historySection = '';
     let historyHidden = '';
@@ -300,6 +324,10 @@ export async function run(): Promise<void> {
 
     // The job summary shows the report on every run, including where a comment cannot be posted.
     await writeSummary(report);
+    // A part of a combined report: the combining job writes the comment.
+    if (partName) {
+      writePart(partName, hasRegression && !acceptedOverride ? 'regression' : 'pass', report);
+    }
 
     // Optional Checks API report (#133).
     if (checkName && token) {
@@ -329,7 +357,7 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
-      let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+      let shouldComment = !partName && commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
         shouldComment = await reportChanged(token, report);
       }
@@ -401,6 +429,10 @@ export async function run(): Promise<void> {
 
   } catch (error) {
     // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
-    core.setFailed(error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    if (partName) {
+      writePart(partName, 'failed', `The run stopped before core reported: ${message}`);
+    }
+    core.setFailed(message);
   }
 }

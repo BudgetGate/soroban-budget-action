@@ -31,6 +31,26 @@ inputs:
     description: 'true to have core submit each fixture call after measuring it and fail when one fails on the network (needs core 0.2.6 or later, fixture-path and the source account''s secret key in the BUDGET_GATE_SECRET_KEY environment variable). Changes ledger state: use it with contracts deployed for the run'
     required: false
     default: 'false'
+  stale-fixture-note:
+    description: 'On a pull request that changes Rust files while a committed fixture-path is unchanged, add a note that the new code was probably not measured. false turns it off. The result never changes'
+    required: false
+    default: 'true'
+  benchmark-path:
+    description: 'Write the measurements to this file as a JSON list of {name, unit, value}, smaller is better (the customSmallerIsBetter format of github-action-benchmark). Values core did not report are left out. Off when empty'
+    required: false
+    default: ''
+  part-name:
+    description: 'Name of this job in a combined report: instead of commenting, write a part file (output part-path) for a later job with combine-parts. Letters, digits, ".", "_" and "-"'
+    required: false
+    default: ''
+  combine-parts:
+    description: 'Folder with the part files of several jobs (downloaded artifacts). The step runs no core and writes one comment and one summary; it fails when a part regressed, failed or is missing'
+    required: false
+    default: ''
+  expected-parts:
+    description: 'With combine-parts: comma-separated part names that must be there; one without a file is shown as missing'
+    required: false
+    default: ''
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
@@ -67,6 +87,10 @@ inputs:
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  part-path:
+    description: 'With part-name: the part file to upload as an artifact for the combining job'
+  benchmark-path:
+    description: 'Absolute path of the file benchmark-path wrote; empty when the input is off or core could not compare'
 
 runs:
   using: 'node24'
