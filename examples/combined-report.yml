@@ -1,0 +1,54 @@
+name: Budget Gate (combined report)
+
+# Measures three contracts in parallel jobs and posts one comment for all of them. Each matrix job
+# sets part-name, so it writes its result and report to a part file instead of commenting, and
+# uploads it. The report job downloads every part and writes the one comment and job summary.
+on:
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+jobs:
+  budget:
+    strategy:
+      fail-fast: false
+      matrix:
+        contract: [amm, token, vault]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Budget Gate
+        id: budget
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/${{ matrix.contract }}.json
+          binary-version: '0.2.8'
+          part-name: ${{ matrix.contract }}
+
+      # Also when the step failed: a regression or a failed run is a part too.
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.budget.outputs.part-path != ''
+        with:
+          name: budget-part-${{ matrix.contract }}
+          path: ${{ steps.budget.outputs.part-path }}
+
+  report:
+    needs: budget
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: budget-part-*
+          path: ${{ runner.temp }}/budget-parts
+
+      # A job that never uploaded its part is shown as missing, not as a pass.
+      - uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          combine-parts: ${{ runner.temp }}/budget-parts
+          expected-parts: amm,token,vault
