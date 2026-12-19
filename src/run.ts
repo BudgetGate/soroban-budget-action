@@ -11,6 +11,7 @@ import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
 import { reportDir, writeReportFile } from './report-file';
 import { loadText, noMentions, renderText, RunResult, withText } from './comment-text';
+import { Feature, forkPullRequest, requiredPermissions, warnPermission } from './permissions';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -121,6 +122,19 @@ export async function run(): Promise<void> {
       const context = { result, commit: github.context.sha || 'unknown', runUrl: `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}` };
       return withText(body, renderText(headerText, context, 'comment-header'), renderText(footerText, context, 'comment-footer'));
     };
+    // Which permissions the features that are on need, worked out once so that a missing one is
+    // explained with the complete list instead of one error after another (#123).
+    const features: Feature[] = ['baseline'];
+    if (commentMode !== 'never') features.push('comment');
+    if (regressionLabel) features.push('label');
+    if (checkName) features.push('check');
+    if (issueOnRegression) features.push('issue');
+    if (historyBranch) features.push('history');
+    core.info(`The features that are on need these token permissions: ${requiredPermissions(features).join(', ')}.`);
+    const fork = forkPullRequest();
+    if (fork) {
+      core.info(`This pull request comes from ${fork}. GitHub gives its workflow a read-only token, so the Action does not try to comment, label or create a check run; the report is in the job summary.`);
+    }
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -163,7 +177,7 @@ export async function run(): Promise<void> {
 
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
-    if (github.context.payload.pull_request && commentMode === 'always') {
+    if (github.context.payload.pull_request && commentMode === 'always' && !fork) {
       await markCommentInProgress(token);
     }
 
@@ -220,10 +234,12 @@ export async function run(): Promise<void> {
       const failedReport = teamText(failedRunComment(exitCode, details), 'failed');
       await writeSummary(failedReport);
       writeReportFile(reportFolder, failedReport);
-      try {
-        await upsertReportComment(token, failedReport);
-      } catch (e) {
-        core.warning(`Could not update the PR comment: ${e}`);
+      if (!fork) {
+        try {
+          await upsertReportComment(token, failedReport);
+        } catch (e) {
+          warnPermission(e, 'update the PR comment', 'comment', token, features);
+        }
       }
       return;
     }
@@ -331,7 +347,7 @@ export async function run(): Promise<void> {
     writeReportFile(reportFolder, report);
 
     // Optional Checks API report (#133).
-    if (checkName && token) {
+    if (checkName && token && !fork) {
       const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
       const hasBaseline = !baseline.note?.includes('No baseline found');
       const conclusion = !hasBaseline ? 'neutral' : (hasRegression ? 'failure' : 'success');
@@ -350,7 +366,7 @@ export async function run(): Promise<void> {
           },
         });
       } catch (e) {
-        core.warning(`Could not create check run ${checkName}: ${e}`);
+        warnPermission(e, `create check run ${checkName}`, 'check', token, features);
       }
     }
 
@@ -358,7 +374,7 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
-      let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+      let shouldComment = !fork && commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
         shouldComment = await reportChanged(token, report);
       }
@@ -366,11 +382,11 @@ export async function run(): Promise<void> {
         try {
           await upsertReportComment(token, report);
         } catch (e) {
-          core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
+          warnPermission(e, 'post the report as a PR comment', 'comment', token, features);
         }
       }
       // Optional PR label on regression (#131).
-      if (regressionLabel && token) {
+      if (regressionLabel && token && !fork) {
         const pr = github.context.payload.pull_request;
         const octokit = github.getOctokit(token);
         try {
@@ -385,7 +401,7 @@ export async function run(): Promise<void> {
             await octokit.rest.issues.removeLabel({ owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: pr.number, name: regressionLabel }).catch(() => undefined);
           }
         } catch (e) {
-          core.warning(`Could not manage label ${regressionLabel}: ${e}`);
+          warnPermission(e, `manage label ${regressionLabel}`, 'label', token, features);
         }
       }
     } else {
@@ -404,7 +420,7 @@ export async function run(): Promise<void> {
             await octokit.rest.issues.create({ owner: github.context.repo.owner, repo: github.context.repo.repo, title: 'BudgetGate: regression on default branch', body });
           }
         } catch (e) {
-          core.warning(`Could not open regression issue: ${e}`);
+          warnPermission(e, 'open the regression issue', 'issue', token, features);
         }
       }
       if (shouldSaveBaseline(saveOn, baselineBranchList)) {
@@ -413,7 +429,7 @@ export async function run(): Promise<void> {
           try {
             await appendToHistory(token, historyBranch, snapshotPath);
           } catch (e) {
-            core.warning(`Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch}: ${e}`);
+            warnPermission(e, `add the snapshot to ${HISTORY_FILE} on ${historyBranch}`, 'history', token, features);
           }
         }
       }

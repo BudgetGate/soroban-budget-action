@@ -49795,6 +49795,131 @@ async function writeHistory(token, branch, snapshot) {
 
 /***/ },
 
+/***/ 10331
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.PERMISSIONS = void 0;
+exports.requiredPermissions = requiredPermissions;
+exports.permissionsBlock = permissionsBlock;
+exports.forkPullRequest = forkPullRequest;
+exports.permissionMessage = permissionMessage;
+exports.warnPermission = warnPermission;
+const core = __importStar(__nccwpck_require__(37484));
+const github = __importStar(__nccwpck_require__(93228));
+exports.PERMISSIONS = {
+    baseline: { feature: 'Reading the baseline and comment-*-file from the base commit', permission: 'contents: read' },
+    comment: { feature: 'The pull request comment (`comment` other than `never`)', permission: 'pull-requests: write' },
+    label: { feature: '`regression-label`', permission: 'pull-requests: write' },
+    check: { feature: '`check-name`', permission: 'checks: write' },
+    issue: { feature: '`issue-on-regression`', permission: 'issues: write' },
+    history: { feature: '`history-branch`', permission: 'contents: write' },
+};
+// scopeOf splits "pull-requests: write" into its scope and level.
+function scopeOf(permission) {
+    const at = permission.indexOf(': ');
+    return [permission.slice(0, at), permission.slice(at + 2)];
+}
+// requiredPermissions turns the features that are on into one permissions: block, with write
+// winning over read for the same scope.
+function requiredPermissions(features) {
+    const scopes = new Map();
+    for (const f of features) {
+        const [scope, level] = scopeOf(exports.PERMISSIONS[f].permission);
+        if (scopes.get(scope) !== 'write')
+            scopes.set(scope, level);
+    }
+    return [...scopes].sort(([a], [b]) => a.localeCompare(b)).map(([scope, level]) => `${scope}: ${level}`);
+}
+function permissionsBlock(features) {
+    return ['permissions:', ...requiredPermissions(features).map((p) => `  ${p}`)].join('\n');
+}
+// forkPullRequest returns the fork's name when this run is a pull_request from another repository.
+// GitHub gives such runs a read-only token, so writes are skipped instead of tried.
+// pull_request_target runs in the base repository with its token, so it is not treated as a fork.
+function forkPullRequest() {
+    if (github.context.eventName === 'pull_request_target')
+        return undefined;
+    const pr = github.context.payload.pull_request;
+    if (!pr)
+        return undefined;
+    const head = pr.head?.repo?.full_name;
+    const base = pr.base?.repo?.full_name ?? github.context.payload.repository?.full_name;
+    if (pr.head && pr.head.repo === null)
+        return 'a deleted fork';
+    return head && base && head !== base ? head : undefined;
+}
+function isForbidden(e) {
+    return typeof e === 'object' && e !== null && e.status === 403;
+}
+// A personal access token (classic or fine-grained, or an OAuth token), as opposed to the workflow's
+// own GITHUB_TOKEN or another app installation token (ghs_).
+function isPersonalToken(token) {
+    return /^(ghp_|github_pat_|gho_|ghu_)/.test(token);
+}
+const FINE_GRAINED = {
+    'contents': 'Contents',
+    'pull-requests': 'Pull requests',
+    'checks': 'Checks',
+    'issues': 'Issues',
+};
+// permissionMessage explains a failed write. A 403 says exactly which permission is missing, for
+// the workflow token or for a token given through github-token, and lists every permission the
+// features that are on need, so one change fixes them all. Other errors keep their own message.
+function permissionMessage(e, what, feature, token, features) {
+    if (!isForbidden(e)) {
+        return `Could not ${what}: ${e}`;
+    }
+    const need = exports.PERMISSIONS[feature].permission;
+    const [scope, level] = scopeOf(need);
+    if (isPersonalToken(token)) {
+        return `Could not ${what}: the token given through github-token is not allowed to (${e}). A fine-grained token needs "${FINE_GRAINED[scope] ?? scope}: ${level === 'write' ? 'Read and write' : 'Read-only'}" on this repository; a classic token needs the repo scope. The report is in the job summary.`;
+    }
+    return `Could not ${what}: the workflow token has no \`${need}\` permission (${e}). Add this to the workflow or the job; it lists every permission the features that are on need:\n\n${permissionsBlock(features)}\n\nIf the workflow already has it, the token is read-only by a repository or organisation setting: Settings → Actions → General → Workflow permissions (an organisation can force read-only for all its repositories). The report is in the job summary.`;
+}
+// warnPermission writes permissionMessage as a warning: none of these fail the step.
+function warnPermission(e, what, feature, token, features) {
+    core.warning(permissionMessage(e, what, feature, token, features));
+}
+
+
+/***/ },
+
 /***/ 63336
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -49951,6 +50076,7 @@ const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
 const report_file_1 = __nccwpck_require__(63336);
 const comment_text_1 = __nccwpck_require__(10332);
+const permissions_1 = __nccwpck_require__(10331);
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text) {
     try {
@@ -50057,6 +50183,24 @@ async function run() {
             const context = { result, commit: github.context.sha || 'unknown', runUrl: `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}` };
             return (0, comment_text_1.withText)(body, (0, comment_text_1.renderText)(headerText, context, 'comment-header'), (0, comment_text_1.renderText)(footerText, context, 'comment-footer'));
         };
+        // Which permissions the features that are on need, worked out once so that a missing one is
+        // explained with the complete list instead of one error after another (#123).
+        const features = ['baseline'];
+        if (commentMode !== 'never')
+            features.push('comment');
+        if (regressionLabel)
+            features.push('label');
+        if (checkName)
+            features.push('check');
+        if (issueOnRegression)
+            features.push('issue');
+        if (historyBranch)
+            features.push('history');
+        core.info(`The features that are on need these token permissions: ${(0, permissions_1.requiredPermissions)(features).join(', ')}.`);
+        const fork = (0, permissions_1.forkPullRequest)();
+        if (fork) {
+            core.info(`This pull request comes from ${fork}. GitHub gives its workflow a read-only token, so the Action does not try to comment, label or create a check run; the report is in the job summary.`);
+        }
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -50098,7 +50242,7 @@ async function run() {
         }
         // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
         // the note could stay on a comment this run leaves alone.
-        if (github.context.payload.pull_request && commentMode === 'always') {
+        if (github.context.payload.pull_request && commentMode === 'always' && !fork) {
             await (0, comment_1.markCommentInProgress)(token);
         }
         const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline);
@@ -50149,11 +50293,13 @@ async function run() {
             const failedReport = teamText((0, comment_1.failedRunComment)(exitCode, details), 'failed');
             await writeSummary(failedReport);
             (0, report_file_1.writeReportFile)(reportFolder, failedReport);
-            try {
-                await (0, comment_1.upsertReportComment)(token, failedReport);
-            }
-            catch (e) {
-                core.warning(`Could not update the PR comment: ${e}`);
+            if (!fork) {
+                try {
+                    await (0, comment_1.upsertReportComment)(token, failedReport);
+                }
+                catch (e) {
+                    (0, permissions_1.warnPermission)(e, 'update the PR comment', 'comment', token, features);
+                }
             }
             return;
         }
@@ -50268,7 +50414,7 @@ async function run() {
         await writeSummary(report);
         (0, report_file_1.writeReportFile)(reportFolder, report);
         // Optional Checks API report (#133).
-        if (checkName && token) {
+        if (checkName && token && !fork) {
             const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
             const hasBaseline = !baseline.note?.includes('No baseline found');
             const conclusion = !hasBaseline ? 'neutral' : (hasRegression ? 'failure' : 'success');
@@ -50288,14 +50434,14 @@ async function run() {
                 });
             }
             catch (e) {
-                core.warning(`Could not create check run ${checkName}: ${e}`);
+                (0, permissions_1.warnPermission)(e, `create check run ${checkName}`, 'check', token, features);
             }
         }
         // Post the markdown table to the PR
         if (github.context.payload.pull_request) {
             // A pull request from a fork gets a read-only token, so the comment fails there. That must
             // not fail the check: the result is decided by core's exit code below.
-            let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+            let shouldComment = !fork && commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
             if (shouldComment && commentMode === 'on-change') {
                 shouldComment = await (0, comment_1.reportChanged)(token, report);
             }
@@ -50304,11 +50450,11 @@ async function run() {
                     await (0, comment_1.upsertReportComment)(token, report);
                 }
                 catch (e) {
-                    core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
+                    (0, permissions_1.warnPermission)(e, 'post the report as a PR comment', 'comment', token, features);
                 }
             }
             // Optional PR label on regression (#131).
-            if (regressionLabel && token) {
+            if (regressionLabel && token && !fork) {
                 const pr = github.context.payload.pull_request;
                 const octokit = github.getOctokit(token);
                 try {
@@ -50326,7 +50472,7 @@ async function run() {
                     }
                 }
                 catch (e) {
-                    core.warning(`Could not manage label ${regressionLabel}: ${e}`);
+                    (0, permissions_1.warnPermission)(e, `manage label ${regressionLabel}`, 'label', token, features);
                 }
             }
         }
@@ -50348,7 +50494,7 @@ async function run() {
                     }
                 }
                 catch (e) {
-                    core.warning(`Could not open regression issue: ${e}`);
+                    (0, permissions_1.warnPermission)(e, 'open the regression issue', 'issue', token, features);
                 }
             }
             if (shouldSaveBaseline(saveOn, baselineBranchList)) {
@@ -50358,7 +50504,7 @@ async function run() {
                         await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
                     }
                     catch (e) {
-                        core.warning(`Could not add the snapshot to ${history_1.HISTORY_FILE} on ${historyBranch}: ${e}`);
+                        (0, permissions_1.warnPermission)(e, `add the snapshot to ${history_1.HISTORY_FILE} on ${historyBranch}`, 'history', token, features);
                     }
                 }
             }

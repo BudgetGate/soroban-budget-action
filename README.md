@@ -91,6 +91,25 @@ jobs:
 | `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
 | `report-path` | Path of a Markdown file with the same report as the job summary. When core could not compare, it holds the failed-run note, never core's error output (it can contain the RPC URL). The file is UTF-8, has `\n` line endings and ends with one newline. It is in the runner's temporary folder (or `report-dir`), outside the checkout, so it cannot be committed by accident. Each step gets its own file name. Empty when the Action stopped before core ran. |
 
+### Token permissions
+
+Each feature needs one permission of the workflow token. At the start of a run the Action logs the permissions the features that are on need. When one is missing, the warning gives the complete `permissions:` block, so a single change fixes them all. None of these fails the step: the report is still in the job summary.
+
+<!-- permissions-table -->
+| Feature | Permission |
+|---------|------------|
+| Reading the baseline and comment-*-file from the base commit | `contents: read` |
+| The pull request comment (`comment` other than `never`) | `pull-requests: write` |
+| `regression-label` | `pull-requests: write` |
+| `check-name` | `checks: write` |
+| `issue-on-regression` | `issues: write` |
+| `history-branch` | `contents: write` |
+<!-- /permissions-table -->
+
+- **Pull requests from forks** get a read-only token from GitHub. The Action sees this from the event, does not try to comment, label or create a check run, and says the report is in the job summary.
+- **A token given through `github-token`** that lacks a right gets its own message: a fine-grained token needs the matching repository permission (for example *Pull requests: Read and write*), and a classic token needs the `repo` scope.
+- **Read-only by setting:** if the workflow already lists the permission, a repository or organisation setting makes the token read-only. Look under Settings → Actions → General → Workflow permissions. An organisation can force this for all of its repositories.
+
 ### Keeping the report as a file
 
 The report of a passing, failing and failed run can all be uploaded with one condition: `always()` runs the step after a failure, and the `report-path` check skips it when there is no report.
