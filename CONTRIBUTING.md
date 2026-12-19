@@ -16,6 +16,25 @@
 
 The Action runs `soroban-budget-core`, which lives in its own repository. To try the Action against real measurements, follow the [setup page](https://budgetgate.github.io/docs/action/setup), which builds core from source.
 
+## Dev container
+
+`.devcontainer/` holds a container with the tools CI and the examples use, so you do not have to install them: Node 24, Rust 1.100.1 with the `wasm32v1-none` target, Stellar CLI 28.1.0, jq and ShellCheck. Open the folder in VS Code with the Dev Containers extension, or in a GitHub Codespace, and it builds the image and runs `npm ci`. Then run every check a pull request gets:
+
+```bash
+scripts/devcontainer-check.sh            # lint, build and dist/ comparison, tests, file checks, ShellCheck, core contract
+scripts/devcontainer-check.sh --offline  # the same without core_contract.mjs, which downloads core
+```
+
+The image is pinned by digest and each download by version and SHA-256 in `.devcontainer/Dockerfile`; Dependabot proposes new image digests. The container holds no keys or tokens: to deploy with the examples or push, add your own credentials inside it. The script also runs outside the container, with whatever tools are installed.
+
+## Report pictures
+
+The README shows real reports from [`BudgetGate/budgetgate-action-test`](https://github.com/BudgetGate/budgetgate-action-test) as pictures in `docs/images/`, a light and a dark one each. When the report changes, make them again from a newer run:
+
+1. Pick the report comments in the test repository's pull requests, and put their comment and run IDs in `SOURCES` in `scripts/report-pictures.mjs`.
+2. Run `node scripts/report-pictures.mjs` (it needs Google Chrome or Chromium; set `CHROME` to its path if it is not found). It fetches each comment, renders it with GitHub's Markdown API and photographs it in GitHub's light and dark colours.
+3. Update the links and the alt text in the README to the new runs and numbers, and commit the PNG files. A new file name must be added to `.github/allowed-binaries.txt`, or the malware scan fails.
+
 ## `dist/` must match `src/`
 
 `action.yml` runs the committed `dist/index.js`, not `src/`, and that file loads other files ncc writes next to it (a chunk such as `835.index.js`). After any change under `src/`, or to a runtime dependency (Dependabot's runtime update PRs included):

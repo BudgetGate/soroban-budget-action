@@ -48844,6 +48844,7 @@ const exec = __importStar(__nccwpck_require__(95236));
 const github = __importStar(__nccwpck_require__(93228));
 const fs = __importStar(__nccwpck_require__(79896));
 const path = __importStar(__nccwpck_require__(16928));
+const snapshot_1 = __nccwpck_require__(93911);
 const committed_files_1 = __nccwpck_require__(39679);
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
 // always saved and restored at this one path. It uses '/' on every OS (Node and core accept it on
@@ -48893,7 +48894,7 @@ async function resolveBaseline(baselinePath, token, releaseBaseline) {
     core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
     const cached = await resolveCachedBaseline(baselinePath);
     const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
-    return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
+    return { path: cached.path, empty: cached.empty, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
@@ -48918,9 +48919,17 @@ async function resolveCachedBaseline(baselinePath) {
         core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
     }
     const exactKey = `${exports.BASELINE_CACHE_PREFIX}${baseSha}`;
+    let rejected = '';
     try {
         const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [exports.BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
-        if (key) {
+        // A restored baseline gets the same check as one about to be saved (#199): entries saved
+        // before that check, or written by another tool, can be broken.
+        const check = key ? (0, snapshot_1.checkSnapshotFile)(exports.BASELINE_CACHE_PATH) : undefined;
+        if (key && check && !check.ok) {
+            core.warning(`The cached baseline ${key} is not used: ${check.reason}. Every function will show as new; the next default-branch run saves a new baseline.`);
+            rejected = ` (the cached baseline \`${key}\` is not a valid snapshot: ${check.reason})`;
+        }
+        else if (key) {
             core.info(`Restored baseline from cache entry ${key}.`);
             if (key === exactKey) {
                 return { path: exports.BASELINE_CACHE_PATH };
@@ -48933,7 +48942,9 @@ async function resolveCachedBaseline(baselinePath) {
                 note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(exports.BASELINE_CACHE_PREFIX.length, exports.BASELINE_CACHE_PREFIX.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
             };
         }
-        core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
+        else {
+            core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
+        }
     }
     catch (e) {
         core.warning(`Could not restore the cached baseline: ${e}. Every function will show as new.`);
@@ -48941,8 +48952,9 @@ async function resolveCachedBaseline(baselinePath) {
     fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
     fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
     return {
+        empty: true,
         path: exports.BASELINE_CACHE_PATH,
-        note: `> **No baseline found** (no \`${baselinePath}\` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
+        note: `> **No baseline found** (no \`${baselinePath}\` and nothing cached from the base branch${rejected}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
     };
 }
 // saveBaseline caches the snapshot that was just compared as the baseline for this commit.
@@ -49557,6 +49569,8 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
 exports.appendToHistory = appendToHistory;
+exports.serializeHistory = serializeHistory;
+exports.checkedHistory = checkedHistory;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
 const fs = __importStar(__nccwpck_require__(79896));
@@ -49588,6 +49602,46 @@ function isWriteConflict(e) {
     const status = typeof e === 'object' && e !== null ? e.status : undefined;
     return status === 409 || status === 422;
 }
+// serializeHistory writes the history as compact JSON with one snapshot per line (#193):
+//
+//   {"snapshots":[
+//   {...},
+//   {...}
+//   ]}
+//
+// Indentation roughly doubled the file, which every dashboard visit downloads, while one line per
+// snapshot keeps a Git diff of the branch readable: a write adds a line (and drops the first once
+// HISTORY_LIMIT is reached). It is the same JSON value, so readers need no change.
+function serializeHistory(snapshots) {
+    return `{"snapshots":[\n${snapshots.map((s) => JSON.stringify(s)).join(',\n')}\n]}\n`;
+}
+// checkedHistory parses an existing history file and checks it before it is extended (#199). A
+// damaged file throws, so it is never overwritten, with what to change to repair it. Each entry
+// only needs the shape of a snapshot (an object with schema_version and a functions array): the
+// history keeps what earlier runs recorded, including entries older checks let through.
+function checkedHistory(text, branch) {
+    const repair = `Repair it in a commit on ${branch} (it must stay {"snapshots": [...]}, oldest first), or delete it to start a new history; until then nothing is added.`;
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    }
+    catch (e) {
+        throw new Error(`${exports.HISTORY_FILE} on ${branch} is not valid JSON (${e instanceof Error ? e.message : String(e)}), so it is not overwritten. ${repair}`);
+    }
+    const list = typeof parsed === 'object' && parsed !== null ? parsed.snapshots : undefined;
+    if (!Array.isArray(list)) {
+        throw new Error(`${exports.HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it. ${repair}`);
+    }
+    list.forEach((entry, i) => {
+        const ok = typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+            && typeof entry.schema_version === 'string'
+            && Array.isArray(entry.functions);
+        if (!ok) {
+            throw new Error(`${exports.HISTORY_FILE} on ${branch} has an entry that is not a snapshot (snapshots[${i}] needs schema_version and a functions array), so it is not overwritten. ${repair}`);
+        }
+    });
+    return list;
+}
 async function writeHistory(token, branch, snapshot) {
     const octokit = github.getOctokit(token);
     const { owner, repo } = github.context.repo;
@@ -49602,7 +49656,7 @@ async function writeHistory(token, branch, snapshot) {
         branchExists = false;
     }
     if (!branchExists) {
-        const content = `${JSON.stringify({ snapshots: [snapshot] }, null, 2)}\n`;
+        const content = serializeHistory([snapshot]);
         const tree = await octokit.rest.git.createTree({ owner, repo, tree: [{ path: exports.HISTORY_FILE, mode: '100644', type: 'blob', content }] });
         const commit = await octokit.rest.git.createCommit({ owner, repo, message, tree: tree.data.sha, parents: [] });
         await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
@@ -49617,18 +49671,15 @@ async function writeHistory(token, branch, snapshot) {
             throw new Error(`${exports.HISTORY_FILE} on ${branch} is not a file`);
         }
         // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
-        // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
+        // to 100 MB. Written compactly (serializeHistory), 200 snapshots of a contract with 20
+        // functions are about 775 KB, under the limit; indented, as versions up to v0.2.4 wrote them,
+        // about 1.25 MB, which needed the blob API.
         let encoded = existing.data.content;
         if (!encoded && existing.data.size > 0) {
             const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
             encoded = blob.data.content;
         }
-        const parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-        const list = typeof parsed === 'object' && parsed !== null ? parsed.snapshots : undefined;
-        if (!Array.isArray(list)) {
-            throw new Error(`${exports.HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
-        }
-        snapshots = list;
+        snapshots = checkedHistory(Buffer.from(encoded, 'base64').toString('utf8'), branch);
         fileSha = existing.data.sha;
     }
     catch (e) {
@@ -49636,7 +49687,9 @@ async function writeHistory(token, branch, snapshot) {
             throw e;
     }
     snapshots = [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
-    const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
+    // Every write rewrites the whole file, so an indented file from an older version is converted
+    // here, from the snapshots just read; a concurrent write is retried by appendToHistory.
+    const content = Buffer.from(serializeHistory(snapshots)).toString('base64');
     await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.HISTORY_FILE, branch, message, content, sha: fileSha });
     core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
 }
@@ -49697,6 +49750,7 @@ const committed_files_1 = __nccwpck_require__(39679);
 const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
+const snapshot_1 = __nccwpck_require__(93911);
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text) {
     try {
@@ -50069,7 +50123,18 @@ async function run() {
                     core.warning(`Could not open regression issue: ${e}`);
                 }
             }
-            if (shouldSaveBaseline(saveOn, baselineBranchList)) {
+            // A bad baseline would affect every later pull request, so the snapshot is checked first
+            // (#199). This run's result is already decided and does not change.
+            const snapshotCheck = (0, snapshot_1.checkSnapshotFile)(snapshotPath);
+            const saving = shouldSaveBaseline(saveOn, baselineBranchList);
+            if (saving && !snapshotCheck.ok) {
+                core.warning(`The snapshot ${snapshotPath} is not saved as the baseline${historyBranch && isDefaultBranchPush() ? ` or added to ${history_1.HISTORY_FILE}` : ''}: ${snapshotCheck.reason}. The result of this run is not affected; the previous baseline stays.`);
+            }
+            else if (saving && snapshotCheck.ok) {
+                const before = baseline.empty ? undefined : (0, snapshot_1.countFunctions)(baseline.path);
+                if (before !== undefined && snapshotCheck.functions < before * snapshot_1.FEWER_FUNCTIONS_SHARE) {
+                    core.warning(`The snapshot ${snapshotPath} has ${snapshotCheck.functions} function${snapshotCheck.functions === 1 ? '' : 's'}, the baseline had ${before}. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.`);
+                }
                 await (0, baseline_1.saveBaseline)(snapshotPath);
                 if (historyBranch && isDefaultBranchPush()) {
                     try {
@@ -50094,6 +50159,133 @@ async function run() {
         core.setFailed(error instanceof Error ? error.message : String(error));
     }
 }
+
+
+/***/ },
+
+/***/ 93911
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.FEWER_FUNCTIONS_SHARE = exports.SUPPORTED_SCHEMA_VERSIONS = void 0;
+exports.checkSnapshot = checkSnapshot;
+exports.checkSnapshotFile = checkSnapshotFile;
+exports.countFunctions = countFunctions;
+const fs = __importStar(__nccwpck_require__(79896));
+// The snapshot versions this Action reads, from soroban-budget-core's SCHEMA.md: core writes 2.0
+// and still reads 1.0. Consumers must refuse any other version rather than guess at its fields.
+exports.SUPPORTED_SCHEMA_VERSIONS = ['1.0', '2.0'];
+// Metric fields of a function and whether SCHEMA.md allows null for them. A field that is present
+// must be a finite number of at least 0; memory_bytes may be null in 2.0, and the entry counts are
+// null or absent in snapshots written before they existed.
+const METRICS = {
+    cpu_instructions: false,
+    read_bytes: false,
+    write_bytes: false,
+    pct_of_network_cap: false,
+    memory_bytes: true,
+    read_entries: true,
+    write_entries: true,
+};
+// checkSnapshot checks that data is a snapshot core reads (#199): a supported schema_version, a
+// functions array with at least one function, a unique non-empty name for each, and metrics that
+// are numbers. It does not judge the measured values themselves: whether a cost is right is what
+// the comparison is for.
+function checkSnapshot(data) {
+    if (typeof data !== 'object' || data === null || Array.isArray(data))
+        return { ok: false, reason: 'it is not a JSON object' };
+    const { schema_version: version, functions } = data;
+    if (typeof version !== 'string' || !exports.SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
+        return { ok: false, reason: `its schema_version is ${JSON.stringify(version ?? null)}; this Action reads ${exports.SUPPORTED_SCHEMA_VERSIONS.join(' and ')}` };
+    }
+    if (!Array.isArray(functions))
+        return { ok: false, reason: 'it has no functions array' };
+    if (functions.length === 0)
+        return { ok: false, reason: 'it has no functions' };
+    const names = new Set();
+    for (let i = 0; i < functions.length; i++) {
+        const fn = functions[i];
+        const where = `functions[${i}]`;
+        if (typeof fn !== 'object' || fn === null || Array.isArray(fn))
+            return { ok: false, reason: `${where} is not an object` };
+        const { name } = fn;
+        if (typeof name !== 'string' || name === '')
+            return { ok: false, reason: `${where} has no name` };
+        if (names.has(name))
+            return { ok: false, reason: `the name ${JSON.stringify(name)} is used by two functions; core compares functions by name` };
+        names.add(name);
+        for (const [field, nullable] of Object.entries(METRICS)) {
+            if (!(field in fn))
+                continue;
+            const value = fn[field];
+            if (value === null && nullable)
+                continue;
+            if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+                return { ok: false, reason: `${where} (${name}) has ${field} ${JSON.stringify(value)}, not a number of at least 0` };
+            }
+        }
+    }
+    return { ok: true, version, functions: functions.length };
+}
+// checkSnapshotFile reads and checks a snapshot file.
+function checkSnapshotFile(file) {
+    let data;
+    try {
+        data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    }
+    catch (e) {
+        return { ok: false, reason: e instanceof SyntaxError ? `it is not valid JSON (${e.message})` : `it could not be read (${e instanceof Error ? e.message : String(e)})` };
+    }
+    return checkSnapshot(data);
+}
+// countFunctions returns the number of functions in a snapshot file, or undefined when it has none
+// that can be counted.
+function countFunctions(file) {
+    try {
+        const functions = JSON.parse(fs.readFileSync(file, 'utf8')).functions;
+        return Array.isArray(functions) ? functions.length : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+// A snapshot with fewer than this share of the baseline's functions is still saved, with a warning.
+exports.FEWER_FUNCTIONS_SHARE = 0.5;
 
 
 /***/ },

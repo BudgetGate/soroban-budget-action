@@ -8,6 +8,8 @@ import { mockGetInput, mockSetFailed, mockExec, mockPaginate } from './helpers/m
 describe('soroban-budget-action', () => {
   describe('history', () => {
     const NEW_SNAPSHOT = { schema_version: '2.0', commit_sha: 'headsha', functions: [{ name: 'f' }] };
+    // An earlier snapshot in the history; the history only holds snapshots (#199).
+    const entry = (sha: string) => ({ schema_version: '2.0', commit_sha: sha, functions: [] });
     const notFound = Object.assign(new Error('Not Found'), { status: 404 });
     let repos: Record<string, jest.Mock>;
     let git: Record<string, jest.Mock>;
@@ -67,32 +69,50 @@ describe('soroban-budget-action', () => {
     });
 
     it('appends to the existing history and updates the file by its sha', async () => {
-      repos.getContent.mockResolvedValue(existingHistory([{ commit_sha: 'a' }, { commit_sha: 'b' }]));
+      repos.getContent.mockResolvedValue(existingHistory([entry('a'), entry('b')]));
 
       await run();
 
       expect(repos.getContent).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo', path: HISTORY_FILE, ref: 'budgetgate-history' });
       expect(repos.createOrUpdateFileContents).toHaveBeenCalledWith(expect.objectContaining({ path: HISTORY_FILE, branch: 'budgetgate-history', sha: 'filesha' }));
-      expect(writtenSnapshots()).toEqual([{ commit_sha: 'a' }, { commit_sha: 'b' }, NEW_SNAPSHOT]);
+      expect(writtenSnapshots()).toEqual([entry('a'), entry('b'), NEW_SNAPSHOT]);
       expect(mockSetFailed).not.toHaveBeenCalled();
+    });
+
+    it('converts an indented history to one snapshot per line on the next write (#193)', async () => {
+      const indented = `${JSON.stringify({ snapshots: [entry('a'), entry('b')] }, null, 2)}\n`;
+      repos.getContent.mockResolvedValue({ data: { type: 'file', sha: 'filesha', content: Buffer.from(indented).toString('base64') } });
+
+      await run();
+
+      const written = Buffer.from(repos.createOrUpdateFileContents.mock.calls[0][0].content, 'base64').toString('utf8');
+      expect(written).toBe(`{"snapshots":[\n${JSON.stringify(entry('a'))},\n${JSON.stringify(entry('b'))},\n${JSON.stringify(NEW_SNAPSHOT)}\n]}\n`);
+    });
+
+    it('creates a new history in the compact format', async () => {
+      repos.getBranch.mockRejectedValue(notFound);
+
+      await run();
+
+      expect(git.createTree.mock.calls[0][0].tree[0].content).toBe(`{"snapshots":[\n${JSON.stringify(NEW_SNAPSHOT)}\n]}\n`);
     });
 
     it('reads a history over 1 MB through the blob API', async () => {
       // The Contents API answers files over 1 MB with an empty content and encoding "none".
       repos.getContent.mockResolvedValue({ data: { type: 'file', sha: 'filesha', size: 1_500_000, encoding: 'none', content: '' } });
-      git.getBlob = jest.fn().mockResolvedValue({ data: { content: Buffer.from(JSON.stringify({ snapshots: [{ commit_sha: 'a' }] })).toString('base64') } });
+      git.getBlob = jest.fn().mockResolvedValue({ data: { content: Buffer.from(JSON.stringify({ snapshots: [entry('a')] })).toString('base64') } });
 
       await run();
 
       expect(git.getBlob).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo', file_sha: 'filesha' });
-      expect(writtenSnapshots()).toEqual([{ commit_sha: 'a' }, NEW_SNAPSHOT]);
+      expect(writtenSnapshots()).toEqual([entry('a'), NEW_SNAPSHOT]);
       expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining(HISTORY_FILE));
     });
 
     it('reads the history again and retries when another run wrote it first', async () => {
       repos.getContent
-        .mockResolvedValueOnce(existingHistory([{ commit_sha: 'a' }]))
-        .mockResolvedValueOnce({ data: { type: 'file', sha: 'newersha', content: Buffer.from(JSON.stringify({ snapshots: [{ commit_sha: 'a' }, { commit_sha: 'b' }] })).toString('base64') } });
+        .mockResolvedValueOnce(existingHistory([entry('a')]))
+        .mockResolvedValueOnce({ data: { type: 'file', sha: 'newersha', content: Buffer.from(JSON.stringify({ snapshots: [entry('a'), entry('b')] })).toString('base64') } });
       repos.createOrUpdateFileContents
         .mockRejectedValueOnce(Object.assign(new Error('is at filesha but expected newersha'), { status: 409 }))
         .mockResolvedValueOnce({ data: {} });
@@ -102,7 +122,7 @@ describe('soroban-budget-action', () => {
       expect(repos.createOrUpdateFileContents).toHaveBeenCalledTimes(2);
       const retry = repos.createOrUpdateFileContents.mock.calls[1][0];
       expect(retry.sha).toBe('newersha');
-      expect(JSON.parse(Buffer.from(retry.content, 'base64').toString('utf8')).snapshots).toEqual([{ commit_sha: 'a' }, { commit_sha: 'b' }, NEW_SNAPSHOT]);
+      expect(JSON.parse(Buffer.from(retry.content, 'base64').toString('utf8')).snapshots).toEqual([entry('a'), entry('b'), NEW_SNAPSHOT]);
       expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining(HISTORY_FILE));
     });
 
@@ -118,14 +138,14 @@ describe('soroban-budget-action', () => {
     });
 
     it(`keeps only the last ${HISTORY_LIMIT} snapshots`, async () => {
-      const full = Array.from({ length: HISTORY_LIMIT }, (_, i) => ({ commit_sha: `c${i}` }));
+      const full = Array.from({ length: HISTORY_LIMIT }, (_, i) => (entry(`c${i}`)));
       repos.getContent.mockResolvedValue(existingHistory(full));
 
       await run();
 
       const written = writtenSnapshots();
       expect(written).toHaveLength(HISTORY_LIMIT);
-      expect(written[0]).toEqual({ commit_sha: 'c1' });
+      expect(written[0]).toEqual(entry('c1'));
       expect(written[HISTORY_LIMIT - 1]).toEqual(NEW_SNAPSHOT);
     });
 
