@@ -49557,6 +49557,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
 exports.appendToHistory = appendToHistory;
+exports.canWriteHistory = canWriteHistory;
 const core = __importStar(__nccwpck_require__(31308));
 const github = __importStar(__nccwpck_require__(75852));
 const fs = __importStar(__nccwpck_require__(79896));
@@ -49651,6 +49652,21 @@ async function writeHistory(token, branch, snapshot) {
 function commitShaOf(snapshot) {
     const sha = typeof snapshot === 'object' && snapshot !== null ? snapshot.commit_sha : undefined;
     return typeof sha === 'string' ? sha : '';
+}
+// canWriteHistory asks the repository API whether the token can push (#74). It returns undefined
+// when that cannot be told: no permissions in the answer, or the request failed. It never throws.
+async function canWriteHistory(token) {
+    try {
+        const octokit = github.getOctokit(token);
+        const { data } = await octokit.rest.repos.get(github.context.repo);
+        const push = data.permissions?.push;
+        return typeof push === 'boolean' ? push : undefined;
+    }
+    catch (e) {
+        const status = typeof e === 'object' && e !== null ? e.status : undefined;
+        core.info(`Could not check whether the token can write ${exports.HISTORY_FILE}${status ? ` (HTTP ${status})` : ''}; the write is tried as usual.`);
+        return undefined;
+    }
 }
 
 
@@ -49806,6 +49822,15 @@ async function run() {
         }
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
+        }
+        // Warn before measuring when the history write is bound to fail (#74). Only checked when the
+        // history would be written, so the common case makes no extra API call.
+        let historyWritable;
+        if (historyBranch && token && isDefaultBranchPush()) {
+            historyWritable = await (0, history_1.canWriteHistory)(token);
+            if (historyWritable === false) {
+                core.warning(`history-branch is set to ${historyBranch}, but the token cannot write to this repository, so ${history_1.HISTORY_FILE} will not be updated. Grant it in the workflow: permissions: contents: write`);
+            }
         }
         // Default binary-version comes from action.yml (0.2.8, the tested core).
         // Download binary if version is specified
@@ -50083,7 +50108,7 @@ async function run() {
             }
             if (shouldSaveBaseline(saveOn, baselineBranchList)) {
                 await (0, baseline_1.saveBaseline)(snapshotPath);
-                if (historyBranch && isDefaultBranchPush()) {
+                if (historyBranch && isDefaultBranchPush() && historyWritable !== false) {
                     try {
                         await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
                     }

@@ -235,5 +235,68 @@ describe('soroban-budget-action', () => {
         expect(JSON.parse(Buffer.from(retry.content, 'base64').toString('utf8')).snapshots).toEqual([{ commit_sha: 'a' }, NEW_SNAPSHOT]);
       });
     });
+
+    describe('checking up front that the token can write (#74)', () => {
+      beforeEach(() => {
+        repos.getContent.mockResolvedValue(existingHistory([]));
+      });
+
+      it('warns early with the permissions fix and skips the write when the token cannot push', async () => {
+        repos.get = jest.fn().mockResolvedValue({ data: { permissions: { push: false, pull: true } } });
+
+        await run();
+
+        expect(repos.get).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo' });
+        expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('permissions: contents: write'));
+        expect(repos.get.mock.invocationCallOrder[0]).toBeLessThan(mockExec.mock.invocationCallOrder[0]);
+        expect(repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+        expect(mockSetFailed).not.toHaveBeenCalled();
+      });
+
+      it('writes the history without a warning when the token can push', async () => {
+        repos.get = jest.fn().mockResolvedValue({ data: { permissions: { push: true } } });
+
+        await run();
+
+        expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('contents: write'));
+        expect(writtenSnapshots()).toEqual([NEW_SNAPSHOT]);
+      });
+
+      it.each([
+        { name: 'the check fails', setup: () => jest.fn().mockRejectedValue(Object.assign(new Error('Server Error'), { status: 500 })) },
+        { name: 'the answer has no permissions', setup: () => jest.fn().mockResolvedValue({ data: { full_name: 'test-owner/test-repo' } }) },
+      ])('still tries the write, without warning, when $name', async ({ setup }) => {
+        repos.get = setup();
+
+        await run();
+
+        expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('contents: write'));
+        expect(repos.createOrUpdateFileContents).toHaveBeenCalled();
+        expect(mockSetFailed).not.toHaveBeenCalled();
+      });
+
+      it('never puts the token in the log', async () => {
+        repos.get = jest.fn().mockRejectedValue(Object.assign(new Error('Bad credentials'), { status: 401 }));
+
+        await run();
+
+        const logged = [...(core.info as jest.Mock).mock.calls, ...(core.warning as jest.Mock).mock.calls].flat().join('\n');
+        expect(logged).not.toContain('fake-token');
+        expect(core.info).toHaveBeenCalledWith(expect.stringContaining('HTTP 401'));
+      });
+
+      it.each([
+        { name: 'history-branch is empty', act: () => mockGetInput.mockImplementation(inputs({ 'history-branch': '' })) },
+        { name: 'the token is empty', act: () => mockGetInput.mockImplementation(inputs({ 'github-token': '' })) },
+        { name: 'the push is to another branch', act: () => push('refs/heads/feature') },
+      ])('makes no permission check when $name', async ({ act }) => {
+        repos.get = jest.fn();
+        act();
+
+        await run();
+
+        expect(repos.get).not.toHaveBeenCalled();
+      });
+    });
   });
 });

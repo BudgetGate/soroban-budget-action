@@ -8,7 +8,7 @@ import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCo
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
-import { appendToHistory, HISTORY_FILE } from './history';
+import { appendToHistory, canWriteHistory, HISTORY_FILE } from './history';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -111,6 +111,16 @@ export async function run(): Promise<void> {
     }
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
+    }
+
+    // Warn before measuring when the history write is bound to fail (#74). Only checked when the
+    // history would be written, so the common case makes no extra API call.
+    let historyWritable: boolean | undefined;
+    if (historyBranch && token && isDefaultBranchPush()) {
+      historyWritable = await canWriteHistory(token);
+      if (historyWritable === false) {
+        core.warning(`history-branch is set to ${historyBranch}, but the token cannot write to this repository, so ${HISTORY_FILE} will not be updated. Grant it in the workflow: permissions: contents: write`);
+      }
     }
 
     // Default binary-version comes from action.yml (0.2.8, the tested core).
@@ -380,7 +390,7 @@ export async function run(): Promise<void> {
       }
       if (shouldSaveBaseline(saveOn, baselineBranchList)) {
         await saveBaseline(snapshotPath);
-        if (historyBranch && isDefaultBranchPush()) {
+        if (historyBranch && isDefaultBranchPush() && historyWritable !== false) {
           try {
             await appendToHistory(token, historyBranch, snapshotPath);
           } catch (e) {
