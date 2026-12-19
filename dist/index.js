@@ -49684,6 +49684,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseExecute = parseExecute;
+exports.parseFailOnRegression = parseFailOnRegression;
 exports.isTruthy = isTruthy;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
@@ -49749,6 +49750,16 @@ function parseExecute(value) {
     }
     throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
 }
+// parseFailOnRegression reads fail-on-regression strictly, like execute: true (the default when
+// empty) or false. A typo must not quietly stop the check from blocking a merge.
+function parseFailOnRegression(value) {
+    const v = value.trim().toLowerCase();
+    if (v === '' || v === 'true')
+        return true;
+    if (v === 'false')
+        return false;
+    throw new Error(`fail-on-regression must be true or false, not ${JSON.stringify(value)}`);
+}
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
@@ -49783,6 +49794,7 @@ async function run() {
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -49938,7 +49950,11 @@ async function run() {
         const overrideNote = acceptedOverride
             ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
             : '';
-        const note = baseline.note ? `${baseline.note}\n\n` : '';
+        // Warn-only mode (#108): the report still shows the regression, and says why it does not block.
+        const warnOnlyNote = hasRegression && !acceptedOverride && !failOnRegression
+            ? `> **This ${execute ? 'failed check' : 'regression'} does not block the merge:** \`fail-on-regression\` is \`false\` in this workflow, so the step passes with a warning.\n\n`
+            : '';
+        const note = `${baseline.note ? `${baseline.note}\n\n` : ''}${warnOnlyNote}`;
         // PR history (#119): read the previous comment's hidden data and append this run.
         let historySection = '';
         let historyHidden = '';
@@ -50084,9 +50100,17 @@ async function run() {
         const regressionFailed = hasRegression && !acceptedOverride;
         core.setOutput('regression_detected', regressionFailed.toString());
         if (regressionFailed) {
-            core.setFailed(execute
+            const message = execute
                 ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
-                : 'Resource cost regression detected! Check the PR comment for details.');
+                : 'Resource cost regression detected! Check the PR comment for details.';
+            if (failOnRegression) {
+                core.setFailed(message);
+            }
+            else {
+                // Core's exit code still decided; only the step's outcome changes. regression_detected
+                // stays true, so a later step can still act on it.
+                core.warning(`${message} Not failing the step, because fail-on-regression is false.`);
+            }
         }
     }
     catch (error) {
