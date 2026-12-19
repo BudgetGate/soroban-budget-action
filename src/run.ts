@@ -9,6 +9,7 @@ import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
+import { reportDir, writeReportFile } from './report-file';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -110,6 +111,7 @@ export async function run(): Promise<void> {
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
     const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
+    const reportFolder = reportDir(core.getInput('report-dir'));
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -207,6 +209,7 @@ export async function run(): Promise<void> {
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
       await writeSummary(failedRunComment(exitCode, details));
+      writeReportFile(reportFolder, failedRunComment(exitCode, details));
       try {
         await upsertReportComment(token, failedRunComment(exitCode, details));
       } catch (e) {
@@ -314,6 +317,7 @@ export async function run(): Promise<void> {
 
     // The job summary shows the report on every run, including where a comment cannot be posted.
     await writeSummary(report);
+    writeReportFile(reportFolder, report);
 
     // Optional Checks API report (#133).
     if (checkName && token) {

@@ -79,6 +79,7 @@ jobs:
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `fail-on-regression` | No | `true` | `false` reports a regression as a warning and lets the step pass: the comment says the regression does not block the merge, and the summary and `regression_detected` still show it. A run that could not compare (core exit `2`, a download error, …) still fails. With `execute`, core exits `1` both for a regression and for a call that failed on the network, so both become warnings. Any value other than `true` or `false` fails the step. |
+| `report-dir` | No | runner temp folder | Folder for the file in the `report-path` output. A relative path is resolved from the checkout. A folder inside the checkout is refused, so the report cannot be committed by accident. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
 
 ## Outputs
@@ -86,6 +87,32 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
+| `report-path` | Path of a Markdown file with the same report as the job summary. When core could not compare, it holds the failed-run note, never core's error output (it can contain the RPC URL). The file is UTF-8, has `\n` line endings and ends with one newline. It is in the runner's temporary folder (or `report-dir`), outside the checkout, so it cannot be committed by accident. Each step gets its own file name. Empty when the Action stopped before core ran. |
+
+### Keeping the report as a file
+
+The report of a passing, failing and failed run can all be uploaded with one condition: `always()` runs the step after a failure, and the `report-path` check skips it when there is no report.
+
+```yaml
+      - uses: BudgetGate/soroban-budget-action@v0.2.4
+        id: budget
+        with:
+          fixture-path: budget-fixture.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.budget.outputs.report-path != ''
+        with:
+          name: budget-report
+          path: ${{ steps.budget.outputs.report-path }}
+```
+
+To collect the reports of several steps in one place, give each the same `report-dir`, such as `${{ runner.temp }}/budget-reports`, and upload the folder. A `report-dir` inside the checkout fails the step. To add the report to a release:
+
+```yaml
+      - if: always() && steps.budget.outputs.report-path != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.ref_name }}" "${{ steps.budget.outputs.report-path }}#Budget report" --clobber
+```
 
 ### From warnings to a required check
 

@@ -35,6 +35,10 @@ inputs:
     description: 'true (default) fails the step on a regression; false reports it as a warning and passes, while the comment, summary and regression_detected still say so. A run that cannot compare always fails. Only true or false'
     required: false
     default: 'true'
+  report-dir:
+    description: 'Folder for the report file given in the report-path output. Default: the runner temporary folder. Must be outside the checkout'
+    required: false
+    default: ''
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
@@ -71,6 +75,8 @@ inputs:
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  report-path:
+    description: 'Path of a UTF-8 Markdown file with the same report as the job summary (the failed-run note when core could not compare). Empty when no report was made'
 
 runs:
   using: 'node24'

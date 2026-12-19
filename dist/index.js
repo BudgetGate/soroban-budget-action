@@ -49644,6 +49644,106 @@ async function writeHistory(token, branch, snapshot) {
 
 /***/ },
 
+/***/ 63336
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.reportDir = reportDir;
+exports.reportFileName = reportFileName;
+exports.reportFileText = reportFileText;
+exports.writeReportFile = writeReportFile;
+const core = __importStar(__nccwpck_require__(37484));
+const fs = __importStar(__nccwpck_require__(79896));
+const os = __importStar(__nccwpck_require__(70857));
+const path = __importStar(__nccwpck_require__(16928));
+// The report file (#111): the same Markdown as the job summary, written outside the checkout so it
+// cannot be committed by accident, and named per step so a second step does not overwrite the first.
+// insideOf is true when target is dir itself or below it.
+function insideOf(target, dir) {
+    const rel = path.relative(dir, target);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+// checkout is the folder actions/checkout uses; outside Actions, the working directory.
+function checkout() {
+    return path.resolve(process.env.GITHUB_WORKSPACE || process.cwd());
+}
+// reportDir returns the folder for the report file: report-dir when set, else the runner's
+// temporary folder. A folder inside the checkout is refused, since files there can be committed.
+function reportDir(input) {
+    const value = input.trim();
+    if (!value) {
+        return path.resolve(process.env.RUNNER_TEMP || os.tmpdir());
+    }
+    const dir = path.resolve(checkout(), value);
+    if (insideOf(dir, checkout())) {
+        throw new Error(`report-dir ${JSON.stringify(value)} is inside the checkout, where the report could be committed by accident. Use a folder outside it, such as \${{ runner.temp }}/budgetgate-reports.`);
+    }
+    return dir;
+}
+// reportFileName is unique per step and run attempt: GITHUB_ACTION differs for every step of a job
+// (a second use of the Action gets a suffix), and a re-run gets a new attempt number.
+function reportFileName() {
+    const safe = (value, fallback) => (value || fallback).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '') || fallback;
+    return `budgetgate-report-${safe(process.env.GITHUB_JOB, 'job')}-${safe(process.env.GITHUB_ACTION, 'step')}-${safe(process.env.GITHUB_RUN_ATTEMPT, '1')}.md`;
+}
+// reportFileText is UTF-8 Markdown with \n line endings and exactly one newline at the end, on
+// every system.
+function reportFileText(report) {
+    return `${report.replace(/\r\n?/g, '\n').replace(/\n+$/, '')}\n`;
+}
+// writeReportFile writes the report and sets report-path. Failing to write it is a warning: the
+// report is still in the summary and the comment.
+function writeReportFile(dir, report) {
+    try {
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, reportFileName());
+        fs.writeFileSync(file, reportFileText(report), { encoding: 'utf8' });
+        core.setOutput('report-path', file);
+    }
+    catch (e) {
+        core.setOutput('report-path', '');
+        core.warning(`Could not write the report file: ${e}`);
+    }
+}
+
+
+/***/ },
+
 /***/ 79786
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -49698,6 +49798,7 @@ const committed_files_1 = __nccwpck_require__(39679);
 const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
+const report_file_1 = __nccwpck_require__(63336);
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text) {
     try {
@@ -49795,6 +49896,7 @@ async function run() {
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
         const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
+        const reportFolder = (0, report_file_1.reportDir)(core.getInput('report-dir'));
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -49885,6 +49987,7 @@ async function run() {
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
             const details = { commitSha: github.context.sha, coreVersion };
             await writeSummary((0, comment_1.failedRunComment)(exitCode, details));
+            (0, report_file_1.writeReportFile)(reportFolder, (0, comment_1.failedRunComment)(exitCode, details));
             try {
                 await (0, comment_1.upsertReportComment)(token, (0, comment_1.failedRunComment)(exitCode, details));
             }
@@ -50001,6 +50104,7 @@ async function run() {
         const report = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${(0, comment_1.commentFooter)(details)}`;
         // The job summary shows the report on every run, including where a comment cannot be posted.
         await writeSummary(report);
+        (0, report_file_1.writeReportFile)(reportFolder, report);
         // Optional Checks API report (#133).
         if (checkName && token) {
             const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
