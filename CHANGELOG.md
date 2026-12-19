@@ -4,6 +4,9 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+- A binary downloaded with `binary-version` is run once with `--help` before it measures anything; one the runner cannot execute fails the step, naming the asset and pointing at `binary-path`, instead of failing later as a core error with a failed-run comment (#67).
+
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 

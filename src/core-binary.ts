@@ -55,5 +55,29 @@ export async function downloadCore(binaryVersion: string): Promise<string> {
   if (os.platform() !== 'win32') {
     await exec.exec('chmod', ['+x', binaryPath]);
   }
+  await smokeRun(binaryPath, asset);
   return binaryPath;
+}
+
+// smokeRun runs the downloaded binary once with --help (#67). A binary the runner cannot execute
+// (too old a kernel, a missing system feature, a damaged tool-cache entry) then fails the step
+// here, naming the asset, instead of later as "core failed" with a failed-run comment for a
+// measurement that never ran. Its output is discarded: it is not part of the report.
+async function smokeRun(binaryPath: string, asset: string): Promise<void> {
+  const runner = `${os.platform()}/${os.arch()}`;
+  const advice = 'Build core and pass binary-path instead.';
+  let exitCode: number;
+  try {
+    exitCode = await exec.exec(binaryPath, ['--help'], {
+      ignoreReturnCode: true,
+      silent: true,
+      listeners: { stdout: () => undefined, stderr: () => undefined },
+    });
+  } catch (e) {
+    throw new Error(`The downloaded ${asset} could not be started on this ${runner} runner: ${e instanceof Error ? e.message : String(e)}. ${advice}`);
+  }
+  if (exitCode !== 0) {
+    throw new Error(`The downloaded ${asset} exited with code ${exitCode} when run with --help on this ${runner} runner, so it cannot measure here. ${advice}`);
+  }
+  core.info(`${asset} runs on this runner.`);
 }
