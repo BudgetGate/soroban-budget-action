@@ -48,6 +48,13 @@ Every PR is scanned with ClamAV, dependencies included. `python3 .github/scripts
 - hidden characters that make code read differently from what runs;
 - programs, archives and other binary files. An image or font that belongs here must be listed in `.github/allowed-binaries.txt`;
 - symbolic links, submodules, and editor or agent settings that can run commands when the folder is opened (`.vscode/`, `.cursor/`, `.claude/`, `.mcp.json`);
+
+## Releasing
+
+1. Update `package.json`, `package-lock.json`, and `CHANGELOG.md` with a non-empty `## [vX.Y.Z]` section on `main`.
+2. Run `node .github/scripts/check_changelog.mjs` (and `node .github/scripts/check_changelog.mjs --dry-run` to preview the release notes).
+3. Wait for `main` checks to pass, then tag the `main` commit (`git tag vX.Y.Z && git push origin vX.Y.Z`).
+4. If a tag was pushed to the wrong commit, delete it locally and remotely (`git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`), then re-tag the right commit on `main`.
 - an npm package that does not come from the npm registry under its own name, or any setting in `.npmrc` other than `ignore-scripts=true`. That setting stops dependencies from running code on your computer while they are installed; `npm test` and `npm run` still work.
 
 A passing scan is not proof that a change is safe, so reviewers still read every line, above all changes to `.github/`, scripts and lockfiles.

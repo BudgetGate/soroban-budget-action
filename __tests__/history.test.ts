@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as fs from 'fs';
-import { HISTORY_FILE, HISTORY_LIMIT } from '../src/history';
+import { HISTORY_FILE, HISTORY_LIMIT, HISTORY_MAX_LIMIT, parseHistoryLimit } from '../src/history';
 import { run } from '../src/run';
 import { mockGetInput, mockSetFailed, mockExec, mockPaginate } from './helpers/mocks';
 
@@ -171,6 +171,43 @@ describe('soroban-budget-action', () => {
       expect(repos.getBranch).not.toHaveBeenCalled();
       expect(git.createRef).not.toHaveBeenCalled();
       expect(repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+    });
+
+    it('shortens the history when history-limit is lowered and logs how many were dropped', async () => {
+      mockGetInput.mockImplementation(inputs({ 'history-limit': '3' }));
+      const existing = Array.from({ length: 5 }, (_, i) => ({ commit_sha: `c${i}` }));
+      repos.getContent.mockResolvedValue(existingHistory(existing));
+
+      await run();
+
+      const written = writtenSnapshots();
+      expect(written).toEqual([{ commit_sha: 'c3' }, { commit_sha: 'c4' }, NEW_SNAPSHOT]);
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('dropped 3 older snapshots'));
+    });
+
+    it.each(['0', '-1', '1.5', 'abc', String(HISTORY_MAX_LIMIT + 1)])(
+      'fails before running core when history-limit is invalid (%s)',
+      async (bad) => {
+        mockGetInput.mockImplementation(inputs({ 'history-limit': bad }));
+
+        await run();
+
+        expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('history-limit'));
+        expect(mockExec).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('parseHistoryLimit', () => {
+    it('returns the default when empty', () => {
+      expect(parseHistoryLimit('')).toBe(HISTORY_LIMIT);
+      expect(parseHistoryLimit('   ')).toBe(HISTORY_LIMIT);
+    });
+
+    it('accepts whole numbers from 1 to HISTORY_MAX_LIMIT', () => {
+      expect(parseHistoryLimit('1')).toBe(1);
+      expect(parseHistoryLimit('50')).toBe(50);
+      expect(parseHistoryLimit(String(HISTORY_MAX_LIMIT))).toBe(HISTORY_MAX_LIMIT);
     });
   });
 });

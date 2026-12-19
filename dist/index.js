@@ -49555,7 +49555,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
+exports.HISTORY_MAX_LIMIT = exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
+exports.parseHistoryLimit = parseHistoryLimit;
 exports.appendToHistory = appendToHistory;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49565,15 +49566,30 @@ const errors_1 = __nccwpck_require__(83916);
 exports.HISTORY_FILE = 'history.json';
 // Older snapshots are dropped so the file stays small enough to fetch from a browser.
 exports.HISTORY_LIMIT = 200;
+exports.HISTORY_MAX_LIMIT = 2000;
+function parseHistoryLimit(value) {
+    const trimmed = value.trim();
+    if (trimmed === '' || trimmed === 'default') {
+        return exports.HISTORY_LIMIT;
+    }
+    if (!/^\d+$/.test(trimmed)) {
+        throw new Error(`history-limit must be a whole number from 1 to ${exports.HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > exports.HISTORY_MAX_LIMIT) {
+        throw new Error(`history-limit must be a whole number from 1 to ${exports.HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+    }
+    return parsed;
+}
 // appendToHistory adds the snapshot to HISTORY_FILE on the history branch. A missing branch is
 // created with no parent commit, so it shares no history with the code branches.
-async function appendToHistory(token, branch, snapshotPath) {
+async function appendToHistory(token, branch, snapshotPath, limit = exports.HISTORY_LIMIT) {
     const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
     // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
     // file sha, 422 for a branch that now exists), so it reads the history again and retries.
     for (let attempt = 1;; attempt++) {
         try {
-            await writeHistory(token, branch, snapshot);
+            await writeHistory(token, branch, snapshot, limit);
             return;
         }
         catch (e) {
@@ -49588,7 +49604,7 @@ function isWriteConflict(e) {
     const status = typeof e === 'object' && e !== null ? e.status : undefined;
     return status === 409 || status === 422;
 }
-async function writeHistory(token, branch, snapshot) {
+async function writeHistory(token, branch, snapshot, limit = exports.HISTORY_LIMIT) {
     const octokit = github.getOctokit(token);
     const { owner, repo } = github.context.repo;
     const message = `Add Budget Gate snapshot for ${github.context.sha.substring(0, 7)}`;
@@ -49635,10 +49651,13 @@ async function writeHistory(token, branch, snapshot) {
         if (!(0, errors_1.isNotFound)(e))
             throw e;
     }
-    snapshots = [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
+    const combined = [...snapshots, snapshot];
+    const dropped = Math.max(0, combined.length - limit);
+    snapshots = combined.slice(-limit);
     const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
     await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.HISTORY_FILE, branch, message, content, sha: fileSha });
-    core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+    const droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
+    core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
 }
 
 
@@ -49769,6 +49788,7 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         let binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
+        const historyLimit = (0, history_1.parseHistoryLimit)(core.getInput('history-limit'));
         const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
         const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
         const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
@@ -50073,7 +50093,7 @@ async function run() {
                 await (0, baseline_1.saveBaseline)(snapshotPath);
                 if (historyBranch && isDefaultBranchPush()) {
                     try {
-                        await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
+                        await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath, historyLimit);
                     }
                     catch (e) {
                         core.warning(`Could not add the snapshot to ${history_1.HISTORY_FILE} on ${historyBranch}: ${e}`);
