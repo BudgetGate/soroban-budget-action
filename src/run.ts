@@ -6,7 +6,7 @@ import * as path from 'path';
 import { resolveBaseline, saveBaseline } from './baseline';
 import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
-import { coreArgs } from './core-args';
+import { coreArgs, THRESHOLD_INPUTS } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
 
@@ -54,6 +54,11 @@ function shouldSaveBaseline(saveOn: string[], baselineBranches: string[]): boole
 // parseExecute reads the execute input. Anything but true or false fails the run, so a typo cannot
 // silently turn the check off.
 export function parseExecute(value: string): boolean {
+  return parseBooleanInput('execute', value);
+}
+
+// parseBooleanInput reads a true/false input; empty is false and anything else fails the run.
+export function parseBooleanInput(name: string, value: string): boolean {
   const v = value.trim().toLowerCase();
   if (v === '' || v === 'false') {
     return false;
@@ -61,7 +66,15 @@ export function parseExecute(value: string): boolean {
   if (v === 'true') {
     return true;
   }
-  throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
+  throw new Error(`${name} must be true or false, not ${JSON.stringify(value)}`);
+}
+
+// thresholdNote is the line above the report that lists the thresholds the workflow set, so a
+// reviewer can see why a change passed or failed. Empty when none was set.
+export function thresholdNote(thresholds: Array<[string, string]>, failOnCapWarning: boolean): string {
+  const set = thresholds.map(([name, value]) => `\`${name}: ${value.replace(/`/g, "'")}\``);
+  if (failOnCapWarning) set.push('`fail-on-cap-warning: true`');
+  return set.length ? `> **Thresholds set in this workflow:** ${set.join(', ')}. Other thresholds use core's defaults.` : '';
 }
 
 
@@ -100,6 +113,12 @@ export async function run(): Promise<void> {
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const thresholds: Array<[string, string]> = [];
+    for (const name of THRESHOLD_INPUTS) {
+      const value = core.getInput(name).trim();
+      if (value) thresholds.push([name, value]);
+    }
+    const failOnCapWarning = parseBooleanInput('fail-on-cap-warning', core.getInput('fail-on-cap-warning'));
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -184,7 +203,7 @@ export async function run(): Promise<void> {
 
     // The snapshot core compares against the baseline; it becomes the next baseline on the default branch.
     const snapshotPath = fixturePath ? 'new.json' : newPath || 'new.json';
-    const args = coreArgs({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute });
+    const args = coreArgs({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute, thresholds, failOnCapWarning });
 
     const exitCode = await exec.exec(binaryPath, args, options);
 
@@ -259,7 +278,8 @@ export async function run(): Promise<void> {
     const overrideNote = acceptedOverride
       ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
       : '';
-    const note = baseline.note ? `${baseline.note}\n\n` : '';
+    const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? ''].filter(Boolean);
+    const note = notes.length ? `${notes.join('\n\n')}\n\n` : '';
     // PR history (#119): read the previous comment's hidden data and append this run.
     let historySection = '';
     let historyHidden = '';

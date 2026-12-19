@@ -4,6 +4,9 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+- Threshold inputs `max-delta-pct`, `cap-warning-pct`, `fail-on-cap-warning` and `max-cpu-increase`, `max-read-bytes-increase`, `max-write-bytes-increase`, `max-read-entries-increase`, `max-write-entries-increase`, passed to core as the flags of the same name in both modes. Empty passes nothing, so core's defaults apply; the PR comment lists the thresholds that were set (#62).
+
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 

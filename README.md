@@ -88,6 +88,26 @@ jobs:
 | `regression-label` | No | — (off) | Label added to a pull request on a regression and removed when it passes. |
 | `issue-on-regression` | No | `false` | `true` opens or updates an issue on a regression during a default-branch push. |
 | `check-name` | No | — (off) | Name of a check run to create on the measured commit with the report. |
+| `max-delta-pct` | No | — (core's default, 10) | Passed to core as `--max-delta-pct`: the largest increase of any metric, in percent, that is not a regression. `0` turns it off. |
+| `cap-warning-pct` | No | — (core's default, 80) | Passed to core as `--cap-warning-pct`: the share of a network limit, in percent, at which core warns. `0` turns it off. |
+| `fail-on-cap-warning` | No | — (off) | `true` passes `--fail-on-cap-warning`, so a cap warning fails the step like a regression. |
+| `max-cpu-increase` | No | — (off) | Passed to core as `--max-cpu-increase`: the largest absolute increase in CPU instructions that is not a regression. |
+| `max-read-bytes-increase` | No | — (off) | Passed to core as `--max-read-bytes-increase`. |
+| `max-write-bytes-increase` | No | — (off) | Passed to core as `--max-write-bytes-increase`. |
+| `max-read-entries-increase` | No | — (off) | Passed to core as `--max-read-entries-increase`. |
+| `max-write-entries-increase` | No | — (off) | Passed to core as `--max-write-entries-increase`. |
+
+**Thresholds.** The threshold inputs are passed to core as the flags of the same name, in both modes (`fixture-path` and `new-path`). One left empty passes nothing, so core's own default applies ([core reference](https://budgetgate.github.io/docs/core/api-reference)). Core checks the values: one it rejects fails the step as a failed run. The PR comment lists the thresholds a workflow set, above the report. For example, to allow a 15% increase and fail before a function reaches half of a network limit:
+
+```yaml
+      - uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/fixture.json
+          binary-version: '0.2.8'
+          max-delta-pct: '15'
+          cap-warning-pct: '50'
+          fail-on-cap-warning: 'true'
+```
 
 ## Outputs
 

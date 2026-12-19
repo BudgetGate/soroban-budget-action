@@ -25,3 +25,8 @@ export const mockCreateComment = jest.fn();
 export const mockUpdateComment = jest.fn();
 export const mockListComments = jest.fn();
 export const mockPaginate = jest.fn();
+
+// placeholderInputs answers every input with the string 'default', as some older tests expect, except
+// the inputs whose value changes what core is run with: execute is false and the rest empty.
+const UNSET_INPUTS = new Set(['working-directory', 'fail-on-cap-warning', 'max-delta-pct', 'cap-warning-pct', 'max-cpu-increase', 'max-read-bytes-increase', 'max-write-bytes-increase', 'max-read-entries-increase', 'max-write-entries-increase']);
+export const placeholderInputs = (name: string): string => (name === 'execute' ? 'false' : UNSET_INPUTS.has(name) ? '' : 'default');
