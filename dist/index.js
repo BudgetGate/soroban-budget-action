@@ -48836,6 +48836,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.BASE_BASELINE_PATH = exports.BASELINE_CACHE_PREFIX = exports.BASELINE_CACHE_PATH = void 0;
+exports.isRealBaseline = isRealBaseline;
 exports.resolveBaseline = resolveBaseline;
 exports.saveBaseline = saveBaseline;
 const cache = __importStar(__nccwpck_require__(5116));
@@ -48855,6 +48856,12 @@ const CROSS_OS_CACHE = true;
 exports.BASELINE_CACHE_PREFIX = 'budgetgate-baseline-';
 // A baseline with no functions: core then reports every function as new.
 const EMPTY_BASELINE = '{"schema_version":"2.0","functions":[]}\n';
+// Sources that compare against a real measurement; the others show every function as new.
+function isRealBaseline(source) {
+    return source !== 'none' && source !== 'unusable';
+}
+// The snapshot versions core reads (its SCHEMA.md).
+const SUPPORTED_SCHEMA_VERSIONS = ['1.0', '2.0'];
 // Where the base commit's copy of a committed baseline file is written on pull requests.
 exports.BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // resolveBaseline picks the baseline to compare against: a file at baseline-path if it exists,
@@ -48862,6 +48869,31 @@ exports.BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
 async function resolveBaseline(baselinePath, token, releaseBaseline) {
+    const found = await findBaseline(baselinePath, token, releaseBaseline);
+    // A baseline whose version core does not read would fail the run with exit 2 and no report;
+    // compared against an empty one instead, every function shows as new and the reason is noted.
+    // A file that is not JSON is still left for core to report.
+    let version;
+    try {
+        version = JSON.parse(fs.readFileSync(found.path, 'utf8')).schema_version;
+    }
+    catch {
+        return found;
+    }
+    if (typeof version === 'string' && SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
+        return found;
+    }
+    const reason = `its schema_version is ${JSON.stringify(version ?? null)}; this Action reads ${SUPPORTED_SCHEMA_VERSIONS.join(' and ')}`;
+    core.warning(`The baseline from ${found.source} (${found.path}) cannot be used: ${reason}. Every function will show as new.`);
+    fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
+    fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
+    return {
+        path: exports.BASELINE_CACHE_PATH,
+        source: 'unusable',
+        note: `> **The baseline could not be used** (\`${found.path}\`: ${reason}), so every function is shown as 🆕 NEW.`,
+    };
+}
+async function findBaseline(baselinePath, token, releaseBaseline) {
     if (releaseBaseline) {
         const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
         if (fromRelease)
@@ -48874,7 +48906,7 @@ async function resolveBaseline(baselinePath, token, releaseBaseline) {
     const tracked = pr ? await (0, committed_files_1.trackedPath)(baselinePath) : undefined;
     if (!pr || !tracked) {
         core.info(`Using baseline file ${baselinePath}.`);
-        return { path: baselinePath };
+        return { path: baselinePath, source: 'file' };
     }
     const baseSha = pr.base?.sha ?? '';
     const baseCopy = baseSha ? await (0, committed_files_1.fileAtCommit)(token, tracked, baseSha) : undefined;
@@ -48883,17 +48915,18 @@ async function resolveBaseline(baselinePath, token, releaseBaseline) {
         fs.writeFileSync(exports.BASE_BASELINE_PATH, baseCopy);
         core.info(`Using ${baselinePath} from the base commit ${baseSha.substring(0, 7)}.`);
         if (baseCopy === fs.readFileSync(baselinePath, 'utf8')) {
-            return { path: exports.BASE_BASELINE_PATH };
+            return { path: exports.BASE_BASELINE_PATH, source: 'base-commit' };
         }
         return {
             path: exports.BASE_BASELINE_PATH,
+            source: 'base-commit',
             note: `> **This pull request changes \`${baselinePath}\`.** It is compared against the base branch's copy; the new baseline applies once it is merged.`,
         };
     }
     core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
     const cached = await resolveCachedBaseline(baselinePath);
     const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
-    return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
+    return { ...cached, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
@@ -48922,14 +48955,17 @@ async function resolveCachedBaseline(baselinePath) {
         const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [exports.BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
         if (key) {
             core.info(`Restored baseline from cache entry ${key}.`);
+            const keyCommit = key.substring(exports.BASELINE_CACHE_PREFIX.length);
             if (key === exactKey) {
-                return { path: exports.BASELINE_CACHE_PATH };
+                return { path: exports.BASELINE_CACHE_PATH, source: 'cache', commit: keyCommit };
             }
             // The prefix fallback picks the newest baseline of any commit, for example after GitHub
             // evicted the base commit's entry. Its deltas include every change since that commit.
             core.warning(`No baseline was cached for ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'this run'}; comparing against ${key} instead.`);
             return {
                 path: exports.BASELINE_CACHE_PATH,
+                source: 'cache-other-commit',
+                commit: keyCommit,
                 note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(exports.BASELINE_CACHE_PREFIX.length, exports.BASELINE_CACHE_PREFIX.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
             };
         }
@@ -48942,6 +48978,7 @@ async function resolveCachedBaseline(baselinePath) {
     fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
     return {
         path: exports.BASELINE_CACHE_PATH,
+        source: 'none',
         note: `> **No baseline found** (no \`${baselinePath}\` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
     };
 }
@@ -48996,7 +49033,7 @@ async function resolveReleaseBaseline(token, selector) {
         fs.mkdirSync(path.dirname(outPath), { recursive: true });
         fs.writeFileSync(outPath, buf);
         core.info(`Using the baseline from release ${release.data.tag_name}.`);
-        return { path: outPath, note: `> **Baseline from release ${release.data.tag_name}.**` };
+        return { path: outPath, source: 'release', note: `> **Baseline from release ${release.data.tag_name}.**` };
     }
     catch (e) {
         core.warning(`Could not use the release baseline (${selector}): ${e}. Falling back to the normal baseline.`);
@@ -49684,6 +49721,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseExecute = parseExecute;
+exports.baselineFacts = baselineFacts;
 exports.isTruthy = isTruthy;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
@@ -49750,6 +49788,35 @@ function parseExecute(value) {
     }
     throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
 }
+// baselineFacts reads the commit and the measurement time a baseline records. The report's
+// baseline line and the baseline-* outputs both come from it, so they cannot disagree (#113). A
+// commit_sha of "dynamic" (snapshots made before core recorded commits) counts as unknown.
+function baselineFacts(baseline, now = Date.now()) {
+    let parsed = {};
+    try {
+        parsed = JSON.parse(fs.readFileSync(baseline.path, 'utf8'));
+    }
+    catch {
+        // Not valid JSON or unreadable: core reports it.
+    }
+    const recorded = typeof parsed?.commit_sha === 'string' && parsed.commit_sha !== 'dynamic' ? parsed.commit_sha : '';
+    const generatedAt = typeof parsed?.generated_at === 'string' ? parsed.generated_at : '';
+    const ms = generatedAt ? Date.parse(generatedAt) : NaN;
+    return {
+        commit: recorded || baseline.commit || '',
+        generatedAt: Number.isFinite(ms) ? generatedAt : '',
+        ageDays: Number.isFinite(ms) ? Math.floor((now - ms) / 86400000) : undefined,
+    };
+}
+// parseBaselineRequirement reads require-baseline like execute: only true or false, empty false.
+function parseBaselineRequirement(value) {
+    const v = value.trim().toLowerCase();
+    if (v === '' || v === 'false')
+        return false;
+    if (v === 'true')
+        return true;
+    throw new Error(`require-baseline must be true or false, not ${JSON.stringify(value)}`);
+}
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
@@ -49784,6 +49851,7 @@ async function run() {
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const requireBaseline = parseBaselineRequirement(core.getInput('require-baseline'));
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -49829,24 +49897,21 @@ async function run() {
             await (0, comment_1.markCommentInProgress)(token);
         }
         const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline);
-        // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
-        try {
-            const raw = fs.readFileSync(baseline.path, 'utf8');
-            const parsed = JSON.parse(raw);
-            const commitRaw = typeof parsed.commit_sha === 'string' ? parsed.commit_sha : '';
-            const generatedRaw = typeof parsed.generated_at === 'string' ? parsed.generated_at : '';
-            const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : 'unknown';
-            const ms = generatedRaw ? Date.parse(generatedRaw) : NaN;
-            const ageDays = Number.isFinite(ms) ? Math.floor((Date.now() - ms) / 86400000) : NaN;
-            const ageText = Number.isFinite(ageDays) ? `${ageDays} day${ageDays === 1 ? '' : 's'}` : 'unknown';
+        // Show the baseline's commit and age in the report (issue #117), and tell later steps the same
+        // (#113). An empty baseline has neither, so the line is left out.
+        const facts = baselineFacts(baseline);
+        core.setOutput('baseline-source', baseline.source);
+        core.setOutput('baseline-commit', facts.commit);
+        core.setOutput('baseline-generated-at', facts.generatedAt);
+        core.setOutput('baseline-age-days', facts.ageDays === undefined ? '' : String(facts.ageDays));
+        if ((0, baseline_1.isRealBaseline)(baseline.source)) {
+            const commit = facts.commit ? facts.commit.replace(/[`*_[\]]/g, '\\$&') : 'unknown';
+            const ageText = facts.ageDays === undefined ? 'unknown' : `${facts.ageDays} day${facts.ageDays === 1 ? '' : 's'}`;
             let line = `Baseline commit: \`${commit}\`, age: ${ageText}.`;
-            if (Number.isFinite(ageDays) && ageDays > 7) {
+            if (facts.ageDays !== undefined && facts.ageDays > 7) {
                 line += ' Hint: run the workflow on default-branch pushes to refresh the baseline.';
             }
             baseline.note = baseline.note ? `${baseline.note}\n\n${line}` : line;
-        }
-        catch {
-            // Not valid JSON or unreadable: leave it for core to report.
         }
         core.info(`Running Soroban Budget Guard Core against ${baseline.path}`);
         let output = '';
@@ -49993,7 +50058,7 @@ async function run() {
         // Optional Checks API report (#133).
         if (checkName && token) {
             const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
-            const hasBaseline = !baseline.note?.includes('No baseline found');
+            const hasBaseline = (0, baseline_1.isRealBaseline)(baseline.source);
             const conclusion = !hasBaseline ? 'neutral' : (hasRegression ? 'failure' : 'success');
             const octokit = github.getOctokit(token);
             try {
@@ -50088,6 +50153,12 @@ async function run() {
         }
         const regressionFailed = hasRegression && !acceptedOverride;
         core.setOutput('regression_detected', regressionFailed.toString());
+        // require-baseline (#113): a protected branch must not pass without a real comparison. The
+        // report is already posted, so it says why.
+        if (requireBaseline && !(0, baseline_1.isRealBaseline)(baseline.source)) {
+            core.setFailed(`require-baseline is true, but there was no baseline to compare against (baseline-source ${baseline.source}). Run the workflow on the default branch to save one, or commit ${baselinePath}.`);
+            return;
+        }
         if (regressionFailed) {
             core.setFailed(execute
                 ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'

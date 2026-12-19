@@ -63,10 +63,22 @@ inputs:
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
+  require-baseline:
+    description: 'true to fail the step when there is no real baseline to compare against (baseline-source none or unusable), after the report is posted; for protected branches. Only true or false'
+    required: false
+    default: 'false'
 
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  baseline-source:
+    description: 'Where the baseline came from: file, base-commit, release, cache, cache-other-commit, none (no baseline: every function is new) or unusable (one was found but its schema_version is not supported: every function is new)'
+  baseline-commit:
+    description: 'Commit the baseline was measured at: its recorded commit_sha, else the commit in its cache key; empty when unknown'
+  baseline-generated-at:
+    description: 'When the baseline was measured (its generated_at, RFC 3339); empty when it does not record one'
+  baseline-age-days:
+    description: 'Whole days since baseline-generated-at; empty when that is empty'
   snapshot-path:
     description: 'Absolute path of the snapshot that was compared (measured from fixture-path, or new-path); empty when core failed'
   snapshot-commit:

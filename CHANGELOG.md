@@ -6,6 +6,7 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ### Added
 - Outputs `snapshot-path` (absolute path of the compared snapshot), `snapshot-commit`, `snapshot-network`, `snapshot-schema-version` and `snapshot-functions`, set as soon as core finishes and empty when it failed (#112).
+- Outputs `baseline-source` (`file`, `base-commit`, `release`, `cache`, `cache-other-commit`, `none` or `unusable`), `baseline-commit`, `baseline-generated-at` and `baseline-age-days`, and the input `require-baseline` (default `false`), which fails the step when there is no real baseline. A baseline whose `schema_version` core does not read is now compared as an empty one (`unusable`, every function new, with a note) instead of failing the run with exit 2 (#113).
 
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.

@@ -3,7 +3,7 @@ import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
-import { resolveBaseline, saveBaseline } from './baseline';
+import { Baseline, isRealBaseline, resolveBaseline, saveBaseline } from './baseline';
 import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
@@ -66,6 +66,34 @@ export function parseExecute(value: string): boolean {
 }
 
 
+// baselineFacts reads the commit and the measurement time a baseline records. The report's
+// baseline line and the baseline-* outputs both come from it, so they cannot disagree (#113). A
+// commit_sha of "dynamic" (snapshots made before core recorded commits) counts as unknown.
+export function baselineFacts(baseline: Baseline, now = Date.now()): { commit: string; generatedAt: string; ageDays?: number } {
+  let parsed: { commit_sha?: unknown; generated_at?: unknown } = {};
+  try {
+    parsed = JSON.parse(fs.readFileSync(baseline.path, 'utf8'));
+  } catch {
+    // Not valid JSON or unreadable: core reports it.
+  }
+  const recorded = typeof parsed?.commit_sha === 'string' && parsed.commit_sha !== 'dynamic' ? parsed.commit_sha : '';
+  const generatedAt = typeof parsed?.generated_at === 'string' ? parsed.generated_at : '';
+  const ms = generatedAt ? Date.parse(generatedAt) : NaN;
+  return {
+    commit: recorded || baseline.commit || '',
+    generatedAt: Number.isFinite(ms) ? generatedAt : '',
+    ageDays: Number.isFinite(ms) ? Math.floor((now - ms) / 86400000) : undefined,
+  };
+}
+
+// parseBaselineRequirement reads require-baseline like execute: only true or false, empty false.
+function parseBaselineRequirement(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  if (v === '' || v === 'false') return false;
+  if (v === 'true') return true;
+  throw new Error(`require-baseline must be true or false, not ${JSON.stringify(value)}`);
+}
+
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
   const v = (value ?? '').trim().toLowerCase();
@@ -101,6 +129,7 @@ export async function run(): Promise<void> {
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const requireBaseline = parseBaselineRequirement(core.getInput('require-baseline'));
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -148,23 +177,21 @@ export async function run(): Promise<void> {
     }
 
     const baseline = await resolveBaseline(baselinePath, token, releaseBaseline);
-    // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
-    try {
-      const raw = fs.readFileSync(baseline.path, 'utf8');
-      const parsed = JSON.parse(raw) as { commit_sha?: unknown; generated_at?: unknown };
-      const commitRaw = typeof parsed.commit_sha === 'string' ? parsed.commit_sha : '';
-      const generatedRaw = typeof parsed.generated_at === 'string' ? parsed.generated_at : '';
-      const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : 'unknown';
-      const ms = generatedRaw ? Date.parse(generatedRaw) : NaN;
-      const ageDays = Number.isFinite(ms) ? Math.floor((Date.now() - ms) / 86400000) : NaN;
-      const ageText = Number.isFinite(ageDays) ? `${ageDays} day${ageDays === 1 ? '' : 's'}` : 'unknown';
+    // Show the baseline's commit and age in the report (issue #117), and tell later steps the same
+    // (#113). An empty baseline has neither, so the line is left out.
+    const facts = baselineFacts(baseline);
+    core.setOutput('baseline-source', baseline.source);
+    core.setOutput('baseline-commit', facts.commit);
+    core.setOutput('baseline-generated-at', facts.generatedAt);
+    core.setOutput('baseline-age-days', facts.ageDays === undefined ? '' : String(facts.ageDays));
+    if (isRealBaseline(baseline.source)) {
+      const commit = facts.commit ? facts.commit.replace(/[`*_[\]]/g, '\\$&') : 'unknown';
+      const ageText = facts.ageDays === undefined ? 'unknown' : `${facts.ageDays} day${facts.ageDays === 1 ? '' : 's'}`;
       let line = `Baseline commit: \`${commit}\`, age: ${ageText}.`;
-      if (Number.isFinite(ageDays) && ageDays > 7) {
+      if (facts.ageDays !== undefined && facts.ageDays > 7) {
         line += ' Hint: run the workflow on default-branch pushes to refresh the baseline.';
       }
       baseline.note = baseline.note ? `${baseline.note}\n\n${line}` : line;
-    } catch {
-      // Not valid JSON or unreadable: leave it for core to report.
     }
     core.info(`Running Soroban Budget Guard Core against ${baseline.path}`);
 
@@ -309,7 +336,7 @@ export async function run(): Promise<void> {
     // Optional Checks API report (#133).
     if (checkName && token) {
       const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
-      const hasBaseline = !baseline.note?.includes('No baseline found');
+      const hasBaseline = isRealBaseline(baseline.source);
       const conclusion = !hasBaseline ? 'neutral' : (hasRegression ? 'failure' : 'success');
       const octokit = github.getOctokit(token);
       try {
@@ -397,6 +424,13 @@ export async function run(): Promise<void> {
 
     const regressionFailed = hasRegression && !acceptedOverride;
     core.setOutput('regression_detected', regressionFailed.toString());
+
+    // require-baseline (#113): a protected branch must not pass without a real comparison. The
+    // report is already posted, so it says why.
+    if (requireBaseline && !isRealBaseline(baseline.source)) {
+      core.setFailed(`require-baseline is true, but there was no baseline to compare against (baseline-source ${baseline.source}). Run the workflow on the default branch to save one, or commit ${baselinePath}.`);
+      return;
+    }
 
     if (regressionFailed) {
       core.setFailed(execute
