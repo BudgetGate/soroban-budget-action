@@ -5,6 +5,7 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { findTokenLeaks } from './token-sweep';
 import { mockCreateComment, mockListComments, mockPaginate, mockRestoreCache, mockSaveCache, mockSummary, mockUpdateComment } from './mocks';
 
 jest.mock('@actions/cache');
@@ -77,4 +78,6 @@ beforeEach(() => {
 
 afterEach(() => {
   process.chdir(originalCwd);
+  // No test may let the token reach a log, an output, core's argv, a comment or a file (#70).
+  expect(findTokenLeaks()).toEqual([]);
 });

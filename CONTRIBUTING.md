@@ -29,7 +29,7 @@ CI rebuilds `dist/` and fails if any file in it is changed, added or missing com
 
 - **Measurement belongs in core.** This repo runs the core binary and reports its result. Do not reimplement diffing, thresholds or RPC calls here.
 - **Regression comes from core's exit code:** `0` pass, `1` regression, `2` error. Do not parse the Markdown report to decide.
-- **Inputs and outputs** go through `@actions/core`; fail the step with `core.setFailed`. Never log the token.
+- **Inputs and outputs** go through `@actions/core`; fail the step with `core.setFailed`. Never log the token. After every test, `__tests__/helpers/token-sweep.ts` checks that the test token reached none of the mocked logs, outputs, core's argv, comments or files; `github.getOctokit(token)` is the one allowed use.
 - **One PR comment.** The Action updates the comment carrying the hidden marker `<!-- budgetgate-report -->` instead of posting a new one.
 - **Tests** mock `@actions/exec`, `@actions/cache`, `@actions/tool-cache` and the GitHub client. No live network in tests. Build expected paths with `path.join` so tests pass on any OS.
 - **Where tests go:** one file per area in `__tests__/`: `run` (exit codes and errors), `binary`, `execute`, `baseline`, `comment` and `history`, each `.test.ts`. Add a test to the file for its area, or a new file for a new area. Shared mocks are in `__tests__/helpers/mocks.ts`, and `helpers/setup.ts` resets them before each test. Tests run in random order, so none may rely on another; repeat an order with `npm test -- --seed=<seed>`.
