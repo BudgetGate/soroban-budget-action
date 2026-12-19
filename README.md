@@ -75,10 +75,19 @@ jobs:
 | `rpc-url` | No | core's default (testnet) | Soroban RPC endpoint, used with `fixture-path`. If it contains an API key, pass it from a secret. The value is masked in the log either way. |
 | `new-path` | No | `new.json` | An existing snapshot to compare, used when `fixture-path` is not set. On a pull request it must not be committed. |
 | `baseline-path` | No | `baseline.json` | Baseline snapshot file. When it does not exist, the cached baseline is used. On a pull request a committed file is read from the base commit. |
-| `binary-version` | No | — | Core release to download, for example `0.2.8`. Linux, macOS and Windows runners on x64 or arm64 with core releases after v0.2.1; Linux x64 only with v0.2.1 and earlier. |
+| `binary-version` | No | `0.2.8` | Core release to download, for example `0.2.8`; set it to `''` to use `binary-path` instead. Linux, macOS and Windows runners on x64 or arm64 with core releases after v0.2.1; Linux x64 only with v0.2.1 and earlier. |
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
+| `working-directory` | No | — | Directory to run the Action in. Relative paths in the other inputs are resolved against it. |
+| `save-on` | No | `push` | Comma-separated events that may save a baseline: `push`, `schedule`, `workflow_dispatch`. |
+| `baseline-branches` | No | — (the default branch) | Comma-separated branch names or glob patterns that save and use baselines. |
+| `baseline-release` | No | — | Release tag, or `latest`, whose snapshot asset is used as the baseline on pull requests. |
+| `override-label` | No | — (off) | Label that accepts a regression on a pull request, e.g. `budget-approved`, when it was added by someone with write access. |
+| `comment` | No | `always` | When to post the PR comment: `always`, `on-failure`, `on-change` or `never`. |
+| `regression-label` | No | — (off) | Label added to a pull request on a regression and removed when it passes. |
+| `issue-on-regression` | No | `false` | `true` opens or updates an issue on a regression during a default-branch push. |
+| `check-name` | No | — (off) | Name of a check run to create on the measured commit with the report. |
 
 ## Outputs
 
