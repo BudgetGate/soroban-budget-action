@@ -5,6 +5,7 @@ import * as github from '@actions/github';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { HISTORY_FILE, readHistorySnapshots } from './history';
 import { fileAtCommit, trackedPath } from './committed-files';
 
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
@@ -48,13 +49,13 @@ export const BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-export async function resolveBaseline(baselinePath: string, token: string, scope: string, releaseBaseline?: string): Promise<Baseline> {
+export async function resolveBaseline(baselinePath: string, token: string, scope: string, releaseBaseline?: string, historyBranch = ''): Promise<Baseline> {
   if (releaseBaseline) {
     const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
     if (fromRelease) return fromRelease;
   }
   if (!fs.existsSync(baselinePath)) {
-    return resolveCachedBaseline(baselinePath, scope);
+    return resolveCachedBaseline(baselinePath, scope, token, historyBranch);
   }
   const pr = github.context.payload.pull_request;
   const tracked = pr ? await trackedPath(baselinePath) : undefined;
@@ -79,14 +80,65 @@ export async function resolveBaseline(baselinePath: string, token: string, scope
   }
 
   core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
-  const cached = await resolveCachedBaseline(baselinePath, scope);
+  const cached = await resolveCachedBaseline(baselinePath, scope, token, historyBranch);
   const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
   return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
-async function resolveCachedBaseline(baselinePath: string, scope: string): Promise<Baseline> {
+// resolveHistoryBaseline writes a snapshot from HISTORY_FILE on the history branch to the baseline
+// path: the base commit's when the history has it, else the newest. It returns undefined, after a
+// warning, when the history cannot be read, is empty, or the chosen snapshot is not a baseline.
+async function resolveHistoryBaseline(token: string, branch: string, baseSha: string, cacheMiss: string): Promise<Baseline | undefined> {
+  let snapshots: unknown[] | undefined;
+  try {
+    snapshots = await readHistorySnapshots(token, branch);
+  } catch (e) {
+    core.warning(`Could not read ${HISTORY_FILE} on ${branch} for a baseline: ${e}`);
+    return undefined;
+  }
+  if (!snapshots || snapshots.length === 0) {
+    core.warning(`${cacheMiss} ${HISTORY_FILE} on ${branch} has no snapshot to use instead.`);
+    return undefined;
+  }
+  const exact = baseSha ? [...snapshots].reverse().find((s) => commitShaOf(s) === baseSha) : undefined;
+  const chosen = exact ?? snapshots[snapshots.length - 1];
+  const sha = commitShaOf(chosen);
+  const commit = sha ? `commit ${sha.substring(0, 7)}` : 'a snapshot with no commit';
+  const commitMd = sha ? `commit \`${sha.substring(0, 7)}\`` : 'a snapshot with no commit';
+  if (!isBaseline(chosen)) {
+    core.warning(`The snapshot of ${commit} in ${HISTORY_FILE} on ${branch} has no schema_version or functions, so it is not used as a baseline.`);
+    return undefined;
+  }
+  fs.mkdirSync(path.dirname(BASELINE_CACHE_PATH), { recursive: true });
+  // Written as read: the measurements are not changed.
+  fs.writeFileSync(BASELINE_CACHE_PATH, `${JSON.stringify(chosen, null, 2)}\n`);
+  const source = `\`${HISTORY_FILE}\` on \`${branch}\``;
+  if (exact) {
+    core.info(`${cacheMiss} Using the snapshot of ${commit} from ${HISTORY_FILE} on ${branch}.`);
+    return { path: BASELINE_CACHE_PATH, note: `> **Baseline restored from ${source}, ${commitMd}:** nothing was cached for the base commit, so this compares against its snapshot in the history.` };
+  }
+  core.warning(`${cacheMiss} ${HISTORY_FILE} on ${branch} has no snapshot of ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'the base commit'}; comparing against its newest, ${commit}.`);
+  return {
+    path: BASELINE_CACHE_PATH,
+    note: `> **Baseline restored from ${source}, ${commitMd}, which is not the base commit${baseSha ? ` (\`${baseSha.substring(0, 7)}\`)` : ''}:** nothing was cached and the history has no snapshot of the base commit, so this compares against its newest snapshot. Changes made between the two commits show up in the deltas too.`,
+  };
+}
+
+function commitShaOf(snapshot: unknown): string {
+  const sha = typeof snapshot === 'object' && snapshot !== null ? (snapshot as { commit_sha?: unknown }).commit_sha : undefined;
+  return typeof sha === 'string' ? sha : '';
+}
+
+// isBaseline is what core needs from a baseline: a schema_version and a functions array.
+function isBaseline(snapshot: unknown): boolean {
+  if (typeof snapshot !== 'object' || snapshot === null) return false;
+  const { schema_version: version, functions } = snapshot as { schema_version?: unknown; functions?: unknown };
+  return typeof version === 'string' && version !== '' && Array.isArray(functions);
+}
+
+async function resolveCachedBaseline(baselinePath: string, scope: string, token: string, historyBranch: string): Promise<Baseline> {
   const pr = github.context.payload.pull_request;
   const eventBaseSha: string = pr?.base?.sha ?? github.context.payload.before ?? '';
   // When the run checks out a merge commit, its second parent is the base commit that was actually
@@ -107,6 +159,7 @@ async function resolveCachedBaseline(baselinePath: string, scope: string): Promi
   }
   const prefix = baselineCachePrefix(scope);
   const exactKey = `${prefix}${baseSha}`;
+  let cacheMiss = `No baseline file at ${baselinePath} and no cached baseline.`;
   try {
     const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [prefix], undefined, CROSS_OS_CACHE);
     if (key) {
@@ -122,10 +175,18 @@ async function resolveCachedBaseline(baselinePath: string, scope: string): Promi
         note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(prefix.length, prefix.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
       };
     }
-    core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
   } catch (e) {
-    core.warning(`Could not restore the cached baseline: ${e}. Every function will show as new.`);
+    cacheMiss = `Could not restore the cached baseline: ${e}.`;
   }
+
+  // The history branch keeps every default-branch snapshot, so it still has one after GitHub
+  // evicted the cache entries (#61).
+  if (historyBranch) {
+    const fromHistory = await resolveHistoryBaseline(token, historyBranch, baseSha, cacheMiss);
+    if (fromHistory) return fromHistory;
+  }
+
+  core.warning(`${cacheMiss} Every function will show as new.`);
 
   fs.mkdirSync(path.dirname(BASELINE_CACHE_PATH), { recursive: true });
   fs.writeFileSync(BASELINE_CACHE_PATH, EMPTY_BASELINE);

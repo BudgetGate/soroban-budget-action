@@ -48847,6 +48847,7 @@ const github = __importStar(__nccwpck_require__(75852));
 const crypto = __importStar(__nccwpck_require__(76982));
 const fs = __importStar(__nccwpck_require__(79896));
 const path = __importStar(__nccwpck_require__(16928));
+const history_1 = __nccwpck_require__(30613);
 const committed_files_1 = __nccwpck_require__(4101);
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
 // always saved and restored at this one path. It uses '/' on every OS (Node and core accept it on
@@ -48878,14 +48879,14 @@ exports.BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-async function resolveBaseline(baselinePath, token, scope, releaseBaseline) {
+async function resolveBaseline(baselinePath, token, scope, releaseBaseline, historyBranch = '') {
     if (releaseBaseline) {
         const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
         if (fromRelease)
             return fromRelease;
     }
     if (!fs.existsSync(baselinePath)) {
-        return resolveCachedBaseline(baselinePath, scope);
+        return resolveCachedBaseline(baselinePath, scope, token, historyBranch);
     }
     const pr = github.context.payload.pull_request;
     const tracked = pr ? await (0, committed_files_1.trackedPath)(baselinePath) : undefined;
@@ -48908,13 +48909,63 @@ async function resolveBaseline(baselinePath, token, scope, releaseBaseline) {
         };
     }
     core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
-    const cached = await resolveCachedBaseline(baselinePath, scope);
+    const cached = await resolveCachedBaseline(baselinePath, scope, token, historyBranch);
     const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
     return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
-async function resolveCachedBaseline(baselinePath, scope) {
+// resolveHistoryBaseline writes a snapshot from HISTORY_FILE on the history branch to the baseline
+// path: the base commit's when the history has it, else the newest. It returns undefined, after a
+// warning, when the history cannot be read, is empty, or the chosen snapshot is not a baseline.
+async function resolveHistoryBaseline(token, branch, baseSha, cacheMiss) {
+    let snapshots;
+    try {
+        snapshots = await (0, history_1.readHistorySnapshots)(token, branch);
+    }
+    catch (e) {
+        core.warning(`Could not read ${history_1.HISTORY_FILE} on ${branch} for a baseline: ${e}`);
+        return undefined;
+    }
+    if (!snapshots || snapshots.length === 0) {
+        core.warning(`${cacheMiss} ${history_1.HISTORY_FILE} on ${branch} has no snapshot to use instead.`);
+        return undefined;
+    }
+    const exact = baseSha ? [...snapshots].reverse().find((s) => commitShaOf(s) === baseSha) : undefined;
+    const chosen = exact ?? snapshots[snapshots.length - 1];
+    const sha = commitShaOf(chosen);
+    const commit = sha ? `commit ${sha.substring(0, 7)}` : 'a snapshot with no commit';
+    const commitMd = sha ? `commit \`${sha.substring(0, 7)}\`` : 'a snapshot with no commit';
+    if (!isBaseline(chosen)) {
+        core.warning(`The snapshot of ${commit} in ${history_1.HISTORY_FILE} on ${branch} has no schema_version or functions, so it is not used as a baseline.`);
+        return undefined;
+    }
+    fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
+    // Written as read: the measurements are not changed.
+    fs.writeFileSync(exports.BASELINE_CACHE_PATH, `${JSON.stringify(chosen, null, 2)}\n`);
+    const source = `\`${history_1.HISTORY_FILE}\` on \`${branch}\``;
+    if (exact) {
+        core.info(`${cacheMiss} Using the snapshot of ${commit} from ${history_1.HISTORY_FILE} on ${branch}.`);
+        return { path: exports.BASELINE_CACHE_PATH, note: `> **Baseline restored from ${source}, ${commitMd}:** nothing was cached for the base commit, so this compares against its snapshot in the history.` };
+    }
+    core.warning(`${cacheMiss} ${history_1.HISTORY_FILE} on ${branch} has no snapshot of ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'the base commit'}; comparing against its newest, ${commit}.`);
+    return {
+        path: exports.BASELINE_CACHE_PATH,
+        note: `> **Baseline restored from ${source}, ${commitMd}, which is not the base commit${baseSha ? ` (\`${baseSha.substring(0, 7)}\`)` : ''}:** nothing was cached and the history has no snapshot of the base commit, so this compares against its newest snapshot. Changes made between the two commits show up in the deltas too.`,
+    };
+}
+function commitShaOf(snapshot) {
+    const sha = typeof snapshot === 'object' && snapshot !== null ? snapshot.commit_sha : undefined;
+    return typeof sha === 'string' ? sha : '';
+}
+// isBaseline is what core needs from a baseline: a schema_version and a functions array.
+function isBaseline(snapshot) {
+    if (typeof snapshot !== 'object' || snapshot === null)
+        return false;
+    const { schema_version: version, functions } = snapshot;
+    return typeof version === 'string' && version !== '' && Array.isArray(functions);
+}
+async function resolveCachedBaseline(baselinePath, scope, token, historyBranch) {
     const pr = github.context.payload.pull_request;
     const eventBaseSha = pr?.base?.sha ?? github.context.payload.before ?? '';
     // When the run checks out a merge commit, its second parent is the base commit that was actually
@@ -48936,6 +48987,7 @@ async function resolveCachedBaseline(baselinePath, scope) {
     }
     const prefix = baselineCachePrefix(scope);
     const exactKey = `${prefix}${baseSha}`;
+    let cacheMiss = `No baseline file at ${baselinePath} and no cached baseline.`;
     try {
         const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [prefix], undefined, CROSS_OS_CACHE);
         if (key) {
@@ -48951,11 +49003,18 @@ async function resolveCachedBaseline(baselinePath, scope) {
                 note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(prefix.length, prefix.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
             };
         }
-        core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
     }
     catch (e) {
-        core.warning(`Could not restore the cached baseline: ${e}. Every function will show as new.`);
+        cacheMiss = `Could not restore the cached baseline: ${e}.`;
     }
+    // The history branch keeps every default-branch snapshot, so it still has one after GitHub
+    // evicted the cache entries (#61).
+    if (historyBranch) {
+        const fromHistory = await resolveHistoryBaseline(token, historyBranch, baseSha, cacheMiss);
+        if (fromHistory)
+            return fromHistory;
+    }
+    core.warning(`${cacheMiss} Every function will show as new.`);
     fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
     fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
     return {
@@ -49607,6 +49666,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
 exports.appendToHistory = appendToHistory;
+exports.readHistorySnapshots = readHistorySnapshots;
 const core = __importStar(__nccwpck_require__(31308));
 const github = __importStar(__nccwpck_require__(75852));
 const fs = __importStar(__nccwpck_require__(79896));
@@ -49638,6 +49698,41 @@ function isWriteConflict(e) {
     const status = typeof e === 'object' && e !== null ? e.status : undefined;
     return status === 409 || status === 422;
 }
+// readHistory returns the snapshots in HISTORY_FILE on the branch and the file's blob sha, or
+// undefined when the branch or the file does not exist. A file that is not a history throws.
+async function readHistory(octokit, branch) {
+    const { owner, repo } = github.context.repo;
+    let existing;
+    try {
+        existing = await octokit.rest.repos.getContent({ owner, repo, path: exports.HISTORY_FILE, ref: branch });
+    }
+    catch (e) {
+        if ((0, errors_1.isNotFound)(e))
+            return undefined;
+        throw e;
+    }
+    if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
+        throw new Error(`${exports.HISTORY_FILE} on ${branch} is not a file`);
+    }
+    // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
+    // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
+    let encoded = existing.data.content;
+    if (!encoded && existing.data.size > 0) {
+        const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
+        encoded = blob.data.content;
+    }
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+    const list = typeof parsed === 'object' && parsed !== null ? parsed.snapshots : undefined;
+    if (!Array.isArray(list)) {
+        throw new Error(`${exports.HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
+    }
+    return { snapshots: list, fileSha: existing.data.sha };
+}
+// readHistorySnapshots returns the snapshots on the history branch, oldest first, or undefined
+// when the branch or HISTORY_FILE does not exist (#61: a baseline when the cache has none).
+async function readHistorySnapshots(token, branch) {
+    return (await readHistory(github.getOctokit(token), branch))?.snapshots;
+}
 async function writeHistory(token, branch, snapshot) {
     const octokit = github.getOctokit(token);
     const { owner, repo } = github.context.repo;
@@ -49659,33 +49754,9 @@ async function writeHistory(token, branch, snapshot) {
         core.info(`Created branch ${branch} with ${exports.HISTORY_FILE} (1 snapshot).`);
         return;
     }
-    let snapshots = [];
-    let fileSha;
-    try {
-        const existing = await octokit.rest.repos.getContent({ owner, repo, path: exports.HISTORY_FILE, ref: branch });
-        if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
-            throw new Error(`${exports.HISTORY_FILE} on ${branch} is not a file`);
-        }
-        // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
-        // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
-        let encoded = existing.data.content;
-        if (!encoded && existing.data.size > 0) {
-            const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
-            encoded = blob.data.content;
-        }
-        const parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-        const list = typeof parsed === 'object' && parsed !== null ? parsed.snapshots : undefined;
-        if (!Array.isArray(list)) {
-            throw new Error(`${exports.HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
-        }
-        snapshots = list;
-        fileSha = existing.data.sha;
-    }
-    catch (e) {
-        if (!(0, errors_1.isNotFound)(e))
-            throw e;
-    }
-    snapshots = [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
+    const existing = await readHistory(octokit, branch);
+    const fileSha = existing?.fileSha;
+    const snapshots = [...(existing?.snapshots ?? []), snapshot].slice(-exports.HISTORY_LIMIT);
     const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
     await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.HISTORY_FILE, branch, message, content, sha: fileSha });
     core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
@@ -49879,7 +49950,7 @@ async function run() {
             await (0, comment_1.markCommentInProgress)(token);
         }
         const scope = (0, baseline_1.measurementScope)(fixturePath, newPath);
-        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, scope, releaseBaseline);
+        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, scope, releaseBaseline, historyBranch);
         // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
         try {
             const raw = fs.readFileSync(baseline.path, 'utf8');

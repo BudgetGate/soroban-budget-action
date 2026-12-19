@@ -148,7 +148,7 @@ export async function run(): Promise<void> {
     }
 
     const scope = measurementScope(fixturePath, newPath);
-    const baseline = await resolveBaseline(baselinePath, token, scope, releaseBaseline);
+    const baseline = await resolveBaseline(baselinePath, token, scope, releaseBaseline, historyBranch);
     // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
     try {
       const raw = fs.readFileSync(baseline.path, 'utf8');

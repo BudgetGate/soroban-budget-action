@@ -35,6 +35,9 @@ describe('soroban-budget-action', () => {
 
     beforeEach(() => {
       push('refs/heads/main');
+      // A baseline file, so these runs only write the history; reading it for a baseline is tested
+      // in history-baseline.test.ts.
+      fs.writeFileSync('baseline.json', '{"schema_version":"2.0","functions":[]}');
       mockGetInput.mockImplementation(inputs());
       mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
         fs.writeFileSync(snapshotOf(args), JSON.stringify(NEW_SNAPSHOT));
