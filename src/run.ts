@@ -3,6 +3,7 @@ import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 import { resolveBaseline, saveBaseline } from './baseline';
 import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
@@ -170,13 +171,17 @@ export async function run(): Promise<void> {
     let output = '';
     let errorOutput = '';
 
+    // Core writes emoji (🆕, ❌), and a chunk can end inside one. A decoder per stream keeps the
+    // bytes of a split character until the rest arrives, where Buffer.toString() would write U+FFFD.
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     const options: exec.ExecOptions = {};
     options.listeners = {
       stdout: (data: Buffer) => {
-        output += data.toString();
+        output += stdoutDecoder.write(data);
       },
       stderr: (data: Buffer) => {
-        errorOutput += data.toString();
+        errorOutput += stderrDecoder.write(data);
       }
     };
 
@@ -187,6 +192,9 @@ export async function run(): Promise<void> {
     const args = coreArgs({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute });
 
     const exitCode = await exec.exec(binaryPath, args, options);
+    // Flush what the decoders still hold: bytes of a character core never finished.
+    output += stdoutDecoder.end();
+    errorOutput += stderrDecoder.end();
 
     // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
     // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
