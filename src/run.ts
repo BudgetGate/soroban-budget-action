@@ -9,6 +9,7 @@ import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
+import { staleFixtureNote } from './stale-fixture';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -100,6 +101,7 @@ export async function run(): Promise<void> {
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -259,7 +261,9 @@ export async function run(): Promise<void> {
     const overrideNote = acceptedOverride
       ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
       : '';
-    const note = baseline.note ? `${baseline.note}\n\n` : '';
+    const staleNote = staleFixtureCheck ? await staleFixtureNote(token, fixturePath) : '';
+    const notes = [baseline.note, staleNote].filter(Boolean).join('\n\n');
+    const note = notes ? `${notes}\n\n` : '';
     // PR history (#119): read the previous comment's hidden data and append this run.
     let historySection = '';
     let historyHidden = '';

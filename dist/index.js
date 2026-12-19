@@ -49697,6 +49697,7 @@ const committed_files_1 = __nccwpck_require__(39679);
 const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
+const stale_fixture_1 = __nccwpck_require__(50018);
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text) {
     try {
@@ -49783,6 +49784,7 @@ async function run() {
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -49938,7 +49940,9 @@ async function run() {
         const overrideNote = acceptedOverride
             ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
             : '';
-        const note = baseline.note ? `${baseline.note}\n\n` : '';
+        const staleNote = staleFixtureCheck ? await (0, stale_fixture_1.staleFixtureNote)(token, fixturePath) : '';
+        const notes = [baseline.note, staleNote].filter(Boolean).join('\n\n');
+        const note = notes ? `${notes}\n\n` : '';
         // PR history (#119): read the previous comment's hidden data and append this run.
         let historySection = '';
         let historyHidden = '';
@@ -50093,6 +50097,84 @@ async function run() {
         // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
         core.setFailed(error instanceof Error ? error.message : String(error));
     }
+}
+
+
+/***/ },
+
+/***/ 50018
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MEASURE_EACH_COMMIT_URL = void 0;
+exports.staleFixtureNote = staleFixtureNote;
+const core = __importStar(__nccwpck_require__(37484));
+const github = __importStar(__nccwpck_require__(93228));
+const committed_files_1 = __nccwpck_require__(39679);
+// A committed fixture calls contracts at fixed addresses, deployed from older code. When a pull
+// request changes Rust files but not the fixture, the report would show no change for code that was
+// never measured (#213). This only adds a note; the result is still decided by core's exit code.
+exports.MEASURE_EACH_COMMIT_URL = 'https://github.com/BudgetGate/soroban-budget-action#measure-each-commits-contract-code';
+// staleFixtureNote returns the note, or '' when it does not apply: not a pull request, no
+// fixture-path, a fixture that git does not track (written during the job), no Rust file changed,
+// or the fixture changed too. A failure to list the changed files is logged and gives no note.
+async function staleFixtureNote(token, fixturePath) {
+    const pr = github.context.payload.pull_request;
+    if (!pr || !fixturePath || !token)
+        return '';
+    const tracked = await (0, committed_files_1.trackedPath)(fixturePath);
+    if (!tracked)
+        return '';
+    let files;
+    try {
+        const octokit = github.getOctokit(token);
+        files = (await octokit.paginate(octokit.rest.pulls.listFiles, { ...github.context.repo, pull_number: pr.number, per_page: 100 }));
+    }
+    catch (e) {
+        core.info(`Could not list the files this pull request changes, so the check for a stale fixture is skipped: ${e}`);
+        return '';
+    }
+    const names = files.flatMap((f) => [f.filename, f.previous_filename].filter((n) => Boolean(n)));
+    const rust = names.filter((n) => n.endsWith('.rs'));
+    if (rust.length === 0 || names.includes(tracked))
+        return '';
+    core.info(`This pull request changes ${rust.length} Rust file(s) but not the committed fixture ${tracked}.`);
+    return `> **The new code was probably not measured:** this pull request changes Rust files, but the fixture \`${tracked}\` is committed and unchanged. It still calls the contracts it names, which were deployed from earlier code, so a change to the code does not show here. To measure each commit's own code, build and deploy the contracts in the workflow and write the fixture there: see [Measure each commit's contract code](${exports.MEASURE_EACH_COMMIT_URL}). Set \`stale-fixture-note: false\` to hide this note.`;
 }
 
 
