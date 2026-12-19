@@ -57,13 +57,24 @@ jobs:
 ```
 
 - **Core binary:** `binary-version` downloads the runner's binary from that core release (`budget-core-<os>-<arch>`, for example `budget-core-linux-amd64` or `budget-core-windows-arm64.exe`), checks it against the release's `SHA256SUMS`, and caches it. Core releases after v0.2.1 include Linux, macOS and Windows on x64 and arm64; v0.2.1 and earlier only include Linux x64, so on other runners those versions fail with a message saying so. On any other runner, build core yourself and pass `binary-path`.
-- **Baseline:** run the workflow on pushes to the default branch as well as on pull requests. Each default-branch push saves the measured snapshot to the Actions cache, and pull requests compare against it. A file at `baseline-path` is used instead when it exists. On a pull request, a committed baseline file is read from the base commit, since the pull request could edit it: a change to it is noted in the comment and applies once merged, and a baseline the pull request adds is not used. A file written by an earlier step (not committed) is used as it is. With neither, every function is reported as new and the comment says no baseline was found. When nothing was cached for the base commit (for example, GitHub evicted the entry), the newest cached baseline is used and the comment says which commit it is from.
+- **Baseline:** run the workflow on pushes to the default branch as well as on pull requests. Each default-branch push saves the measured snapshot to the Actions cache, and pull requests compare against it. A file at `baseline-path` is used instead when it exists. On a pull request, a committed baseline file is read from the base commit, since the pull request could edit it: a change to it is noted in the comment and applies once merged, and a baseline the pull request adds is not used. A file written by an earlier step (not committed) is used as it is. With neither, every function is reported as new and the comment says no baseline was found. When nothing was cached for the base commit (for example, GitHub evicted the entry), the newest cached baseline is used and the comment says which commit it is from. Events without a base commit look up the measured commit's own baseline with no prefix fallback, so they never compare against an unrelated commit:
+
+  | Event | Base commit looked up in cache | Fallback when missing |
+  |-------|--------------------------------|-----------------------|
+  | `pull_request` | `pull_request.base.sha` (or checked-out merge base `HEAD^1`) | Prefix fallback to newest cached baseline (with a note) |
+  | `push` (existing branch, including force-push) | `before` SHA (or checked-out `HEAD^1`) | Prefix fallback to newest cached baseline (with a note) |
+  | `push` (new branch or tag, `before` is 40 zeros) | Measured commit `github.sha` | None — falls through to "No baseline found" |
+  | `merge_group` (merge queue) | `merge_group.base_sha` (or checked-out `HEAD^1`) | Prefix fallback to newest cached baseline (with a note) |
+  | `schedule` | Measured commit `github.sha` | None — falls through to "No baseline found" |
+  | `workflow_dispatch` (manual) | Measured commit `github.sha` | None — falls through to "No baseline found" |
+  | `release` | Measured commit `github.sha` | None — falls through to "No baseline found" |
 - **Executing the calls (optional, core 0.2.6 or later):** set `execute: true` and give the step `BUDGET_GATE_SECRET_KEY`. With `examples/build-fixture.sh`, the run's throwaway key is passed on to later steps (masked), so on pull requests nothing else is needed; on pushes that use your own key, pass the secret to this step as `measure-contract-code.yml` shows. The report gets a table of each call's result, and the badge reads "Check Failed" instead of "Regression Detected" when the step fails.
 - **Accepting a regression (optional):** set `override-label: budget-approved`. A pull request carrying that label passes even with a regression; the comment and summary still show it and name who added the label and when. Only someone with write permission or above should add it (checked via `repos.getCollaboratorPermissionLevel`), and the `labeled` event re-runs the check.
 - **History for the dashboard (optional):** set `history-branch: budgetgate-history` and grant `contents: write`. Each default-branch push then appends its snapshot to `history.json` on that branch, creating the branch (with no shared history) on the first run and keeping the last 200 snapshots. Point the [dashboard](https://budgetgate-dashboard.vercel.app/) at `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/history.json`. Public repositories only: the dashboard reads the file without a token. A failure to write the history is a warning, not a failed step.
 - **Cost in time and quota:** a typical run takes about a minute (CLI install, build, deploy, measure; [54-65 s for three contracts in the test repository](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40932371005), most of it testnet deploys). It uses one Actions runner minute per run, plus GitHub API calls for comments and cache; the history write is one commit. Cache storage counts against the repository quota.
 - **Measure each commit's contract code:**<a id="measure-each-commits-contract-code"></a> copy [`examples/build-fixture.sh`](examples/build-fixture.sh) to `budget/build-fixture.sh`, set `CONTRACTS` (each contract's name, wasm and constructor arguments) and `CALLS` (a unique reported name, the contract, the function and its arguments) in it, pin your Rust toolchain in `rust-toolchain.toml` (`targets = ["wasm32v1-none"]`), and use [`examples/measure-contract-code.yml`](examples/measure-contract-code.yml). Each run builds the contracts, deploys them to testnet in order with a throwaway friendbot-funded key, or with a funded account from an optional `BUDGET_GATE_SECRET_KEY` repository secret so runs do not depend on friendbot (only pushes get the secret, since a pull request's run executes the pull request's own build code; no secrets needed otherwise; `{ADDRESS}` is that key's address and `{<name>}` the ID of a contract deployed earlier, or the address of an extra funded account listed in `ACCOUNTS`, for calls that need authorization from an account other than the source), writes the fixture against those deployments, then runs Budget Gate, so a change to the code shows up in the report. Pinning the toolchain matters: a different Rust version compiles different wasm and changes the measured cost slightly. The workflow caches crates and compiled dependencies on `rust-toolchain.toml` and `Cargo.lock`; the contracts themselves are rebuilt every run and compile to the same wasm as an uncached build. The CLI install, build and deploy add about a minute (54–65 s for three contracts in the test repo, most of it testnet deploys).
-- **PR comment:** one comment per pull request, updated on every run. Only a comment written by the token's own identity is updated, so a comment someone else posts with the marker is left alone. When core cannot compare (for example, the RPC is down), the comment says the latest run failed and links the workflow run. Commenting needs `pull-requests: write`. Pull requests from forks get a read-only token: the comment cannot be posted there, which is a warning, not a failure. Every run also writes the report to the job summary.
+- **PR comment:** one comment per pull request, updated on every run. Only a comment written by the token's own identity is updated, so a comment someone else posts with the marker is left alone. Long passing reports (more than 30 table lines, e.g. >5 functions) are folded inside `<details>` by default (`collapse-report: auto`), keeping the status badge, function count/outcome summary, and all baseline, network and execution notes visible above the fold; failing reports stay open, and the job summary is never folded. When core cannot compare (for example, the RPC is down), the comment says the latest run failed and links the workflow run. Commenting needs `pull-requests: write`. Pull requests from forks get a read-only token: the comment cannot be posted there, which is a warning, not a failure. Every run also writes the report to the job summary.
+- **Workflow annotations:** on a regression, the Action emits one error annotation attached to `fixture-path` when that file is committed in the repository (so it shows inline in the pull request's Files tab), or without a file when using `new-path` or a generated fixture. Failed runs emit one error annotation without core's stderr. Set `annotations: false` to turn them off.
 - **Pull requests cannot replace the checker:** on a pull request, a core binary (`binary-path`, or the default `./budget-core`) or a `new-path` snapshot that is committed in the repository fails the run, since the pull request could change it. Use `binary-version`, or build core in an earlier step without committing it.
 
 ## Inputs
@@ -79,12 +90,36 @@ jobs:
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
+| `annotations` | No | `true` | `true` emits at most one workflow error annotation on regression (attached to a committed `fixture-path` so it appears in the PR Files tab, or without a file when generated or in `new-path` mode) or on failure (without core's stderr). Set `false` to disable. |
+| `collapse-report` | No | `auto` | When to fold the report table in the PR comment: `auto` (folds passing reports over 30 lines while keeping status, summary and notes above the fold; failing reports stay open), `always`, or `never`. The job summary is never folded. |
 
 ## Outputs
 
 | Output | Description |
 |--------|-------------|
-| `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
+| `regression_detected` | `"true"` when core exited `1` (an unaccepted regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Always defined as `"false"` on every early failure or core error before comparison finishes, so check the step's `outcome` too. |
+
+With `continue-on-error: true`, combine `steps.<id>.outcome` and `steps.<id>.outputs.regression_detected` to tell a cost regression apart from an infrastructure or configuration failure:
+
+```yaml
+- id: budget
+  uses: BudgetGate/soroban-budget-action@v0.2.4
+  continue-on-error: true
+  with:
+    fixture-path: budget/fixture.json
+    binary-version: 0.2.8
+
+- name: Handle result
+  if: steps.budget.outcome == 'failure'
+  run: |
+    if [ "${{ steps.budget.outputs.regression_detected }}" = "true" ]; then
+      echo "Contract cost regressed (or an executed call failed)."
+      exit 1
+    else
+      echo "Budget Gate could not complete (bad input, download/RPC error, etc.)."
+      exit 1
+    fi
+```
 
 ## Examples
 

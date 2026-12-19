@@ -48899,30 +48899,50 @@ async function resolveBaseline(baselinePath, token, releaseBaseline) {
 // baseline with a visible note.
 async function resolveCachedBaseline(baselinePath) {
     const pr = github.context.payload.pull_request;
-    const eventBaseSha = pr?.base?.sha ?? github.context.payload.before ?? '';
-    // When the run checks out a merge commit, its second parent is the base commit that was actually
-    // compared. Prefer it when it is available, so a base branch that moved after the event does not
-    // skew the report. Without that history, keep the event's base commit.
+    const mergeGroupBaseSha = github.context.payload.merge_group?.base_sha;
+    const eventBaseSha = pr?.base?.sha ?? mergeGroupBaseSha ?? github.context.payload.before ?? '';
+    const hasEventBase = Boolean(eventBaseSha && !/^0+$/.test(eventBaseSha));
+    let exactKey;
+    let restoreKeys;
     let baseSha = eventBaseSha;
-    try {
-        const out = await exec.getExecOutput('git', ['rev-parse', 'HEAD^1'], { ignoreReturnCode: true, silent: true });
-        const mergeBase = (out.stdout || '').trim();
-        if (out.exitCode === 0 && mergeBase) {
-            if (mergeBase !== eventBaseSha && eventBaseSha) {
-                core.info(`Base commit from the checked-out merge commit (${mergeBase.substring(0, 7)}) differs from the one in the event (${eventBaseSha.substring(0, 7)}); using the checked-out one.`);
+    if (!hasEventBase) {
+        const sha = github.context.sha || '';
+        core.info(`Event has no base commit; looking up baseline for commit ${sha.substring(0, 7)}.`);
+        exactKey = `${exports.BASELINE_CACHE_PREFIX}${sha}`;
+        restoreKeys = undefined;
+    }
+    else {
+        // When the run checks out a merge commit, its second parent is the base commit that was actually
+        // compared. Prefer it when it is available, so a base branch that moved after the event does not
+        // skew the report. Without that history, keep the event's base commit.
+        try {
+            const out = await exec.getExecOutput('git', ['rev-parse', 'HEAD^1'], { ignoreReturnCode: true, silent: true });
+            const mergeBase = (out.stdout || '').trim();
+            if (out.exitCode === 0 && mergeBase) {
+                if (mergeBase !== eventBaseSha && eventBaseSha) {
+                    core.info(`Base commit from the checked-out merge commit (${mergeBase.substring(0, 7)}) differs from the one in the event (${eventBaseSha.substring(0, 7)}); using the checked-out one.`);
+                }
+                baseSha = mergeBase;
             }
-            baseSha = mergeBase;
         }
+        catch (e) {
+            core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
+        }
+        exactKey = `${exports.BASELINE_CACHE_PREFIX}${baseSha}`;
+        restoreKeys = [exports.BASELINE_CACHE_PREFIX];
     }
-    catch (e) {
-        core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
-    }
-    const exactKey = `${exports.BASELINE_CACHE_PREFIX}${baseSha}`;
     try {
-        const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [exports.BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
+        const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, restoreKeys, undefined, CROSS_OS_CACHE);
         if (key) {
             core.info(`Restored baseline from cache entry ${key}.`);
             if (key === exactKey) {
+                if (!hasEventBase) {
+                    const sha = github.context.sha || '';
+                    return {
+                        path: exports.BASELINE_CACHE_PATH,
+                        note: `> **Baseline from this commit (\`${sha.substring(0, 7)}\`):** this event has no base commit, so it compares against the cached baseline of the commit being measured.`,
+                    };
+                }
                 return { path: exports.BASELINE_CACHE_PATH };
             }
             // The prefix fallback picks the newest baseline of any commit, for example after GitHub
@@ -48940,9 +48960,13 @@ async function resolveCachedBaseline(baselinePath) {
     }
     fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
     fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
+    const sha = github.context.sha || '';
+    const noBaselineDetail = hasEventBase
+        ? `no \`${baselinePath}\` and nothing cached from the base branch`
+        : `no \`${baselinePath}\` and nothing cached for commit \`${sha.substring(0, 7)}\` (this event has no base commit)`;
     return {
         path: exports.BASELINE_CACHE_PATH,
-        note: `> **No baseline found** (no \`${baselinePath}\` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
+        note: `> **No baseline found** (${noBaselineDetail}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
     };
 }
 // saveBaseline caches the snapshot that was just compared as the baseline for this commit.
@@ -49683,8 +49707,13 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.COLLAPSE_LINE_THRESHOLD = void 0;
 exports.parseExecute = parseExecute;
 exports.isTruthy = isTruthy;
+exports.sanitizeAnnotationText = sanitizeAnnotationText;
+exports.splitCoreOutput = splitCoreOutput;
+exports.countComparedFunctions = countComparedFunctions;
+exports.formatFoldSummary = formatFoldSummary;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49754,7 +49783,149 @@ function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
     return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
+// sanitizeAnnotationText strips control characters and newlines so external text or file names
+// cannot inject extra workflow commands or forge lines in an annotation.
+function sanitizeAnnotationText(value) {
+    return value.replace(/[\r\n\0]+/g, ' ').trim();
+}
+exports.COLLAPSE_LINE_THRESHOLD = 30;
+// splitCoreOutput separates core's Markdown table(s) from trailing notes (network mismatch,
+// network cap info, execution failure explanation) so notes are never hidden inside <details>.
+function splitCoreOutput(output) {
+    if (!output) {
+        return { foldable: '', visibleNotes: '' };
+    }
+    const lines = output.split('\n');
+    const foldableLines = [];
+    const noteLines = [];
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed === '') {
+            // Blank lines between table sections stay with foldable if we have not collected notes yet;
+            // otherwise we normalize spacing when joining.
+            continue;
+        }
+        if (trimmed.startsWith('|')) {
+            foldableLines.push(line);
+        }
+        else if (trimmed.startsWith('Executed on ') && trimmed.endsWith(':')) {
+            // Keep the execution table heading right above its table inside the fold unless a call failed;
+            // any trailing failure explanation or network note stays visible above the fold.
+            foldableLines.push('', line, '');
+        }
+        else {
+            noteLines.push(line);
+        }
+    }
+    // If any execution row shows a failed call, keep the execution section visible above the fold too.
+    const hasFailedExecRow = foldableLines.some((l) => l.includes('❌ FAILED:'));
+    if (hasFailedExecRow) {
+        const execIdx = foldableLines.findIndex((l) => l.trim().startsWith('Executed on '));
+        if (execIdx !== -1) {
+            const start = execIdx > 0 && foldableLines[execIdx - 1] === '' ? execIdx - 1 : execIdx;
+            const execLines = foldableLines.splice(start).filter((l, idx, arr) => !(idx === 0 && l === '') && !(idx === arr.length - 1 && l === ''));
+            noteLines.push(...execLines);
+        }
+    }
+    return {
+        foldable: foldableLines.join('\n').trim(),
+        visibleNotes: noteLines.join('\n\n').trim(),
+    };
+}
+// countSnapshotFunctions returns the number of functions recorded in a snapshot JSON file, or null
+// when the file is unavailable or unparseable.
+function countSnapshotFunctions(filePath) {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        return Array.isArray(parsed.functions) ? parsed.functions.length : null;
+    }
+    catch {
+        return null;
+    }
+}
+// countComparedFunctions returns the number of distinct functions compared across the baseline and
+// the measured snapshot, or null when neither snapshot could be read as a function list.
+function countComparedFunctions(baselinePath, snapshotPath) {
+    const names = new Set();
+    let anyValid = false;
+    for (const p of [baselinePath, snapshotPath]) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+            if (Array.isArray(parsed.functions)) {
+                anyValid = true;
+                for (const fn of parsed.functions) {
+                    if (fn && typeof fn.name === 'string' && fn.name) {
+                        names.add(fn.name);
+                    }
+                }
+            }
+        }
+        catch {
+            // Ignore unreadable or non-JSON files; core already validated them if it exited 0 or 1.
+        }
+    }
+    if (anyValid && names.size > 0) {
+        return names.size;
+    }
+    const snapCount = countSnapshotFunctions(snapshotPath);
+    const baseCount = countSnapshotFunctions(baselinePath);
+    if (snapCount !== null || baseCount !== null) {
+        return Math.max(snapCount ?? 0, baseCount ?? 0);
+    }
+    return null;
+}
+// formatFoldSummary builds the status line shown above a folded report, stating only what the
+// Action knows for certain from snapshots and core's exit code.
+function formatFoldSummary(opts) {
+    const { comparedCount, hasRegression, acceptedOverride, execute } = opts;
+    const countPart = comparedCount === null
+        ? 'Comparison complete'
+        : `${comparedCount} function${comparedCount === 1 ? '' : 's'} compared`;
+    let outcomePart;
+    if (!hasRegression) {
+        outcomePart = execute ? 'no regression and all executed calls succeeded' : 'no regression detected';
+    }
+    else if (acceptedOverride) {
+        outcomePart = 'regression accepted via override label';
+    }
+    else if (execute) {
+        outcomePart = 'regression or failed execution detected';
+    }
+    else {
+        outcomePart = 'regression detected';
+    }
+    return `**${countPart}** — ${outcomePart}.`;
+}
 async function run() {
+    // Default to false so any early failure leaves regression_detected defined.
+    core.setOutput('regression_detected', 'false');
+    const rawAnnotations = core.getInput('annotations');
+    // action.yml gives 'true' as the default, so an empty value only comes from a caller that skips
+    // the defaults (such as the unit tests) and means off.
+    const annotationsEnabled = isTruthy(rawAnnotations);
+    // failRun fails the step. core.setFailed is exit code 1 plus an error annotation without a file
+    // or title. With annotations on (#114), the Action writes that one annotation itself instead:
+    // a short text with a title, on the fixture file when the pull request really contains it, and
+    // never core's stderr. The full message still goes to the log. So a run has at most one
+    // annotation. With annotations off, it is core.setFailed as before.
+    const failRun = async (message, annotation, title, candidateFile) => {
+        if (!annotationsEnabled) {
+            core.setFailed(message);
+            return;
+        }
+        const safeMessage = sanitizeAnnotationText(annotation);
+        const safeTitle = sanitizeAnnotationText(title);
+        let annotationFile;
+        if (candidateFile && fs.existsSync(candidateFile)) {
+            const tracked = await (0, committed_files_1.trackedPath)(candidateFile);
+            if (tracked) {
+                annotationFile = sanitizeAnnotationText(tracked);
+            }
+        }
+        core.info(message);
+        process.exitCode = 1;
+        core.error(safeMessage, annotationFile ? { title: safeTitle, file: annotationFile } : { title: safeTitle });
+    };
     try {
         const token = core.getInput('github-token');
         const baselinePath = core.getInput('baseline-path') || 'baseline.json';
@@ -49781,6 +49952,11 @@ async function run() {
         }
         const regressionLabel = core.getInput('regression-label');
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
+        const rawCollapse = core.getInput('collapse-report');
+        const collapseMode = rawCollapse && rawCollapse !== 'default' ? rawCollapse : 'auto';
+        if (!['auto', 'always', 'never'].includes(collapseMode)) {
+            throw new Error(`collapse-report must be auto, always or never, not ${JSON.stringify(rawCollapse)}`);
+        }
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
         const workingDirectory = core.getInput('working-directory');
@@ -49869,7 +50045,7 @@ async function run() {
         if (exitCode !== 0 && exitCode !== 1) {
             core.setOutput('regression_detected', 'false');
             const detail = errorOutput.trim() || 'no error output';
-            core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
+            await failRun(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
             const details = { commitSha: github.context.sha, coreVersion };
             await writeSummary((0, comment_1.failedRunComment)(exitCode, details));
@@ -49885,6 +50061,8 @@ async function run() {
             core.info(errorOutput.trim());
         }
         const hasRegression = exitCode === 1;
+        // Set regression_detected immediately after core exits so a later throw cannot leave it as 'false'.
+        core.setOutput('regression_detected', hasRegression.toString());
         core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
         // With execute, exit 1 can also mean a call failed on the network; the report says which.
         const failedBadge = execute ? 'Check%20Failed' : 'Regression%20Detected';
@@ -49983,6 +50161,24 @@ async function run() {
         const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
         const details = { commitSha: github.context.sha, coreVersion };
         const report = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${(0, comment_1.commentFooter)(details)}`;
+        const { foldable, visibleNotes } = splitCoreOutput(output);
+        const foldableLineCount = foldable ? foldable.split('\n').length : 0;
+        const shouldCollapse = Boolean(foldable) &&
+            (collapseMode === 'always' ||
+                (collapseMode === 'auto' && !hasRegression && foldableLineCount > exports.COLLAPSE_LINE_THRESHOLD));
+        let commentOutput = output;
+        if (shouldCollapse) {
+            const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
+            const foldSummaryLine = formatFoldSummary({
+                comparedCount,
+                hasRegression,
+                acceptedOverride,
+                execute,
+            });
+            const notesPrefix = visibleNotes ? `${visibleNotes}\n\n` : '';
+            commentOutput = `${notesPrefix}${foldSummaryLine}\n\n<details>\n<summary>Full report (${foldableLineCount} lines)</summary>\n\n${foldable}\n\n</details>`;
+        }
+        const commentReport = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${commentOutput}${overrideNote}${historyBlock}\n\n${(0, comment_1.commentFooter)(details)}`;
         // The job summary shows the report on every run, including where a comment cannot be posted.
         await writeSummary(report);
         // Optional Checks API report (#133).
@@ -50015,11 +50211,11 @@ async function run() {
             // not fail the check: the result is decided by core's exit code below.
             let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
             if (shouldComment && commentMode === 'on-change') {
-                shouldComment = await (0, comment_1.reportChanged)(token, report);
+                shouldComment = await (0, comment_1.reportChanged)(token, commentReport);
             }
             if (shouldComment) {
                 try {
-                    await (0, comment_1.upsertReportComment)(token, report);
+                    await (0, comment_1.upsertReportComment)(token, commentReport);
                 }
                 catch (e) {
                     core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
@@ -50084,14 +50280,23 @@ async function run() {
         const regressionFailed = hasRegression && !acceptedOverride;
         core.setOutput('regression_detected', regressionFailed.toString());
         if (regressionFailed) {
-            core.setFailed(execute
+            const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
+            const fnPrefix = comparedCount !== null
+                ? `Compared ${comparedCount} function${comparedCount === 1 ? '' : 's'}: `
+                : '';
+            const annotationSummary = execute
+                ? `${fnPrefix}resource cost regression or failed call execution detected. See the PR comment or job summary for the full report.`
+                : `${fnPrefix}resource cost regression detected. See the PR comment or job summary for the full report.`;
+            const msg = execute
                 ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
-                : 'Resource cost regression detected! Check the PR comment for details.');
+                : 'Resource cost regression detected! Check the PR comment for details.';
+            await failRun(msg, annotationSummary, 'BudgetGate regression', fixturePath || undefined);
         }
     }
     catch (error) {
         // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
-        core.setFailed(error instanceof Error ? error.message : String(error));
+        const msg = error instanceof Error ? error.message : String(error);
+        await failRun(msg, msg, 'BudgetGate failed');
     }
 }
 

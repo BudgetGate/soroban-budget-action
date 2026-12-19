@@ -4,6 +4,14 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+- Input `collapse-report` (`auto`, `always`, `never`; default `auto`): a passing report with more than 30 table lines is folded in `<details>` in the PR comment, with the status, the number of compared functions and every note above the fold. A failing report stays open, and the job summary is never folded (#115).
+- Input `annotations` (default `true`): one error annotation per run, on the committed fixture file for a regression, or without a file for a failed run, and never with core's stderr (#114).
+
+### Fixed
+- `regression_detected` is `false` on every run that fails before core reports, and stays `true` when something fails after core found a regression (#69).
+- Events without a base commit (schedule, manual runs, releases, the first push of a branch or tag) compare against the measured commit's own baseline instead of any commit's (#66).
+
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 
