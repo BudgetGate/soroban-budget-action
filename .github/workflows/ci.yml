@@ -25,6 +25,13 @@ jobs:
     - run: npm run lint
     - run: npm run build --if-present
 
+    - name: Check examples/ for unsafe pull_request_target or workflow_run
+      run: |
+        if grep -rnE '^\s*(pull_request_target|workflow_run)\b' examples/; then
+          echo "::error::Workflows under examples/ must not trigger on pull_request_target or workflow_run."
+          exit 1
+        fi
+
     # action.yml runs the committed dist/, so it must be the build of the committed src/.
     # git status, not git diff, so a new or deleted output file (such as an ncc chunk) also fails.
     - name: Check dist/ is up to date
@@ -44,7 +51,10 @@ jobs:
         name: dist
         path: dist/
 
-    - run: npm test
+    - name: Run tests with coverage floor
+      run: |
+        npm test -- --coverage
+        echo "Coverage covers \`src/**/*.ts\` only (\`examples/build-fixture.sh\` is not included in this number)." >> $GITHUB_STEP_SUMMARY
 
     - name: Report bundle size
       run: |

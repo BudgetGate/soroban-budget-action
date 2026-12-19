@@ -49685,6 +49685,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseExecute = parseExecute;
 exports.isTruthy = isTruthy;
+exports.checkUnsafeEvent = checkUnsafeEvent;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49754,6 +49755,48 @@ function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
     return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
+const SECURITY_DOCS_URL = 'https://github.com/BudgetGate/soroban-budget-action#security';
+// checkUnsafeEvent warns on pull_request_target and workflow_run because those events run with
+// write tokens and secrets. execute: true fails unless allow-unsafe-event is true.
+async function checkUnsafeEvent(execute, allowUnsafeEvent) {
+    const eventName = github.context.eventName;
+    if (eventName !== 'pull_request_target' && eventName !== 'workflow_run') {
+        return;
+    }
+    if (allowUnsafeEvent) {
+        core.info(`Running on ${eventName} with allow-unsafe-event=true; skipping unsafe-event warning.`);
+        return;
+    }
+    let checkoutNote = '';
+    if (eventName === 'pull_request_target') {
+        const prHeadSha = github.context.payload.pull_request?.head?.sha;
+        const prBaseSha = github.context.payload.pull_request?.base?.sha;
+        try {
+            const res = await exec.getExecOutput('git', ['rev-parse', 'HEAD'], { silent: true, ignoreReturnCode: true });
+            const headSha = res.stdout.trim();
+            if (res.exitCode === 0 && headSha) {
+                if (prHeadSha && headSha === prHeadSha) {
+                    checkoutNote = ` The checked-out commit (${headSha.slice(0, 7)}) is the pull request's head commit, not the base.`;
+                }
+                else if (prBaseSha && headSha === prBaseSha) {
+                    checkoutNote = ` The checked-out commit (${headSha.slice(0, 7)}) is the base commit, though earlier steps may have run untrusted code.`;
+                }
+            }
+        }
+        catch {
+            // git may not be available; still emit the event warning.
+        }
+    }
+    const message = `Running on ${eventName} exposes a write token and secrets to code from the pull request.${checkoutNote} ` +
+        `Use the \`pull_request\` event instead (or keep \`${eventName}\` strictly for commenting on uploaded artifacts without checking out PR code). ` +
+        `See ${SECURITY_DOCS_URL}. Set \`allow-unsafe-event: true\` to confirm this setup is safe and silence this warning.`;
+    core.warning(message);
+    await writeSummary(`> [!WARNING]\n> ${message}\n\n`);
+    if (execute) {
+        throw new Error(`execute: true is blocked on ${eventName} because secrets (such as BUDGET_GATE_SECRET_KEY) could be exposed to untrusted code. ` +
+            `Use \`pull_request\`, or set \`allow-unsafe-event: true\` to confirm.`);
+    }
+}
 async function run() {
     try {
         const token = core.getInput('github-token');
@@ -49783,6 +49826,8 @@ async function run() {
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const allowUnsafeEvent = isTruthy(core.getInput('allow-unsafe-event'));
+        await checkUnsafeEvent(execute, allowUnsafeEvent);
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);

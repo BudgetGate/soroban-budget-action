@@ -63,6 +63,10 @@ inputs:
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
+  allow-unsafe-event:
+    description: 'true to silence the warning and allow execute: true when running on pull_request_target or workflow_run'
+    required: false
+    default: 'false'
 
 outputs:
   regression_detected:

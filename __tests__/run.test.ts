@@ -322,5 +322,47 @@ describe('soroban-budget-action', () => {
       expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
       expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
     });
+
+    it('warns on pull_request_target and blocks execute unless allow-unsafe-event is true', async () => {
+      const { checkUnsafeEvent } = require('../src/run');
+      const core = require('@actions/core');
+      const github = require('@actions/github');
+      const origEvent = github.context.eventName;
+      github.context.eventName = 'pull_request_target';
+      const warnSpy = jest.spyOn(core, 'warning').mockImplementation(() => {});
+      const infoSpy = jest.spyOn(core, 'info').mockImplementation(() => {});
+      try {
+        await checkUnsafeEvent(false, false);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('pull_request_target'));
+
+        await expect(checkUnsafeEvent(true, false)).rejects.toThrow('execute: true is blocked on pull_request_target');
+
+        warnSpy.mockClear();
+        await expect(checkUnsafeEvent(true, true)).resolves.toBeUndefined();
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('allow-unsafe-event=true'));
+      } finally {
+        github.context.eventName = origEvent;
+        warnSpy.mockRestore();
+        infoSpy.mockRestore();
+      }
+    });
+
+    it('warns on workflow_run and blocks execute unless allow-unsafe-event is true', async () => {
+      const { checkUnsafeEvent } = require('../src/run');
+      const core = require('@actions/core');
+      const github = require('@actions/github');
+      const origEvent = github.context.eventName;
+      github.context.eventName = 'workflow_run';
+      const warnSpy = jest.spyOn(core, 'warning').mockImplementation(() => {});
+      try {
+        await checkUnsafeEvent(false, false);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('workflow_run'));
+        await expect(checkUnsafeEvent(true, false)).rejects.toThrow('execute: true is blocked on workflow_run');
+      } finally {
+        github.context.eventName = origEvent;
+        warnSpy.mockRestore();
+      }
+    });
   });
 });
