@@ -2,7 +2,9 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+import * as crypto from 'crypto';
 import { resolveBaseline, saveBaseline } from './baseline';
 import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
@@ -64,6 +66,162 @@ export function parseExecute(value: string): boolean {
   throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
 }
 
+// parseFailOnRegression reads the fail-on-regression input (default true). Anything but true or
+// false fails the run, so a typo cannot silently disable gating.
+export function parseFailOnRegression(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  if (v === '' || v === 'default' || v === 'true') {
+    return true;
+  }
+  if (v === 'false') {
+    return false;
+  }
+  throw new Error(`fail-on-regression must be true or false, not ${JSON.stringify(value)}`);
+}
+
+// writeReportFile writes the Markdown report as UTF-8 with a single trailing newline and returns
+// the resolved path. When customPath is omitted, a unique file in RUNNER_TEMP (or os.tmpdir()) is used.
+export function writeReportFile(content: string, customPath?: string): string {
+  let target: string;
+  if (customPath && customPath.trim() && customPath.trim() !== 'default') {
+    const trimmed = customPath.trim();
+    if (trimmed.includes('\0')) {
+      throw new Error('report-path must not contain null bytes');
+    }
+    const cwd = process.cwd();
+    target = path.resolve(cwd, trimmed);
+    if (!path.isAbsolute(trimmed)) {
+      const rel = path.relative(cwd, target);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error(`report-path must not escape the working directory: ${trimmed}`);
+      }
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+  } else {
+    const tempDir = process.env.RUNNER_TEMP || os.tmpdir();
+    fs.mkdirSync(tempDir, { recursive: true });
+    const unique = `${Date.now()}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+    target = path.join(tempDir, `budgetgate-report-${unique}.md`);
+  }
+  fs.writeFileSync(target, `${content.trimEnd()}\n`, 'utf8');
+  return target;
+}
+
+const MAX_COMMENT_LENGTH = 65536;
+
+// resolveCommentText loads custom header/footer text from either inline Markdown or a repo file
+// (reading from the base commit on pull requests so a PR cannot alter its own message).
+export async function resolveCommentText(raw: string): Promise<string> {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'default') {
+    return '';
+  }
+  let text = trimmed;
+  if (!trimmed.includes('\n') && !trimmed.includes('\r')) {
+    const baseSha: string | undefined = github.context.payload.pull_request?.base?.sha;
+    if (baseSha) {
+      let out = '';
+      const code = await exec.exec('git', ['show', `${baseSha}:${trimmed}`], {
+        ignoreReturnCode: true,
+        silent: true,
+        listeners: { stdout: (d: Buffer) => { out += d.toString(); } },
+      });
+      if (code === 0) {
+        text = out;
+      }
+    } else if (fs.existsSync(trimmed) && fs.statSync(trimmed).isFile()) {
+      text = fs.readFileSync(trimmed, 'utf8');
+    }
+  }
+  // Strip COMMENT_MARKER so user-provided text cannot interfere with comment matching.
+  return text.split(COMMENT_MARKER).join('').trim();
+}
+
+export function applyCommentPlaceholders(
+  text: string,
+  vars: { result: 'passing' | 'regression' | 'failed'; commit: string; run_url: string },
+): string {
+  if (!text) {
+    return '';
+  }
+  return text.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (match, key: string) => {
+    if (key === 'result' || key === 'commit' || key === 'run_url') {
+      return vars[key];
+    }
+    core.warning(`Unknown comment placeholder: ${match}`);
+    return match;
+  });
+}
+
+export function wrapReportWithCustomText(report: string, header: string, footer: string): string {
+  if (!header && !footer) {
+    return report;
+  }
+  const hasMarker = report.startsWith(COMMENT_MARKER);
+  const coreReport = hasMarker ? report.slice(COMMENT_MARKER.length).replace(/^\n+/, '') : report;
+  const markerPrefix = hasMarker ? `${COMMENT_MARKER}\n` : '';
+  const assemble = (h: string, f: string): string => {
+    const parts = [h, coreReport, f].filter(Boolean);
+    return `${markerPrefix}${parts.join('\n\n')}`;
+  };
+  let full = assemble(header, footer);
+  if (full.length <= MAX_COMMENT_LENGTH) {
+    return full;
+  }
+  // Give the report priority over custom header/footer when approaching GitHub's comment limit.
+  const budget = Math.max(0, MAX_COMMENT_LENGTH - markerPrefix.length - coreReport.length - 4);
+  const half = Math.floor(budget / 2);
+  const trimmedHeader = header.length > half ? header.slice(0, half) : header;
+  const remaining = Math.max(0, budget - trimmedHeader.length);
+  const trimmedFooter = footer.length > remaining ? footer.slice(0, remaining) : footer;
+  full = assemble(trimmedHeader, trimmedFooter);
+  return full.length > MAX_COMMENT_LENGTH ? full.slice(0, MAX_COMMENT_LENGTH) : full;
+}
+
+export function isForkPullRequest(): boolean {
+  const pr = github.context.payload.pull_request;
+  if (!pr) {
+    return false;
+  }
+  const headFull = pr.head?.repo?.full_name;
+  const baseFull = pr.base?.repo?.full_name;
+  return Boolean(pr.head?.repo?.fork || (headFull && baseFull && headFull !== baseFull));
+}
+
+function isPermissionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number } | null)?.status;
+  return status === 403 || /403|Resource not accessible by integration|insufficient.*permission/i.test(msg);
+}
+
+export function formatCommentPermissionWarning(err: unknown, action: 'post' | 'update' = 'post'): string {
+  const prefix = action === 'update'
+    ? 'Could not update the PR comment'
+    : 'Could not post the report as a PR comment';
+  if (!isPermissionError(err)) {
+    return `${prefix}: ${err}`;
+  }
+  return [
+    `${prefix} due to missing permissions (HTTP 403).`,
+    'Add the following to your workflow job:',
+    'permissions:',
+    '  pull-requests: write',
+    'If your organization or repository restricts GITHUB_TOKEN to read-only by default, update Settings -> Actions -> General -> Workflow permissions (or ensure your custom github-token has pull-requests: write).',
+  ].join('\n');
+}
+
+export function formatHistoryPermissionWarning(err: unknown, historyBranch: string): string {
+  if (!isPermissionError(err)) {
+    return `Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch}: ${err}`;
+  }
+  return [
+    `Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch} due to missing permissions (HTTP 403).`,
+    'Add the following to your workflow job:',
+    'permissions:',
+    '  contents: write',
+  ].join('\n');
+}
+
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -100,6 +258,12 @@ export async function run(): Promise<void> {
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
+    const customReportPath = core.getInput('report-path');
+    const rawCommentHeader = core.getInput('comment-header');
+    const rawCommentFooter = core.getInput('comment-footer');
+    const rawCommentHeaderOnFailure = core.getInput('comment-header-on-failure');
+    const rawCommentFooterOnFailure = core.getInput('comment-footer-on-failure');
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -196,11 +360,25 @@ export async function run(): Promise<void> {
       core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      await writeSummary(failedRunComment(exitCode, details));
-      try {
-        await upsertReportComment(token, failedRunComment(exitCode, details));
-      } catch (e) {
-        core.warning(`Could not update the PR comment: ${e}`);
+      const runUrl = `${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/actions/runs/${github.context.runId}`;
+      const headerRaw = await resolveCommentText(rawCommentHeaderOnFailure || rawCommentHeader);
+      const footerRaw = await resolveCommentText(rawCommentFooterOnFailure || rawCommentFooter);
+      const header = applyCommentPlaceholders(headerRaw, { result: 'failed', commit: github.context.sha, run_url: runUrl });
+      const footer = applyCommentPlaceholders(footerRaw, { result: 'failed', commit: github.context.sha, run_url: runUrl });
+      const failedReport = wrapReportWithCustomText(failedRunComment(exitCode, details), header, footer);
+      const reportFilePath = writeReportFile(failedReport, customReportPath);
+      core.setOutput('report-path', reportFilePath);
+      await writeSummary(failedReport);
+      if (github.context.payload.pull_request) {
+        if (isForkPullRequest()) {
+          core.info('Pull request is from a fork (read-only GITHUB_TOKEN). Skipping PR comment; the report is available in the job summary.');
+        } else {
+          try {
+            await upsertReportComment(token, failedReport);
+          } catch (e) {
+            core.warning(formatCommentPermissionWarning(e, 'update'));
+          }
+        }
       }
       return;
     }
@@ -296,7 +474,20 @@ export async function run(): Promise<void> {
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
     const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-    const report = `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
+    const warnOnlyNote = hasRegression && !acceptedOverride && !failOnRegression
+      ? '> ⚠️ **Warn-only mode** (`fail-on-regression: false`): this regression does not block the merge.\n\n'
+      : '';
+    const baseReport = `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${warnOnlyNote}${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
+    const runUrl = `${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/actions/runs/${github.context.runId}`;
+    const resultLabel: 'passing' | 'regression' = hasRegression && !acceptedOverride ? 'regression' : 'passing';
+    const headerRaw = await resolveCommentText(resultLabel === 'regression' && rawCommentHeaderOnFailure ? rawCommentHeaderOnFailure : rawCommentHeader);
+    const footerRaw = await resolveCommentText(resultLabel === 'regression' && rawCommentFooterOnFailure ? rawCommentFooterOnFailure : rawCommentFooter);
+    const header = applyCommentPlaceholders(headerRaw, { result: resultLabel, commit: github.context.sha, run_url: runUrl });
+    const footer = applyCommentPlaceholders(footerRaw, { result: resultLabel, commit: github.context.sha, run_url: runUrl });
+    const report = wrapReportWithCustomText(baseReport, header, footer);
+
+    const reportFilePath = writeReportFile(report, customReportPath);
+    core.setOutput('report-path', reportFilePath);
 
     // The job summary shows the report on every run, including where a comment cannot be posted.
     await writeSummary(report);
@@ -334,10 +525,14 @@ export async function run(): Promise<void> {
         shouldComment = await reportChanged(token, report);
       }
       if (shouldComment) {
-        try {
-          await upsertReportComment(token, report);
-        } catch (e) {
-          core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
+        if (isForkPullRequest()) {
+          core.info('Pull request is from a fork (read-only GITHUB_TOKEN). Skipping PR comment; the report is available in the job summary.');
+        } else {
+          try {
+            await upsertReportComment(token, report);
+          } catch (e) {
+            core.warning(formatCommentPermissionWarning(e));
+          }
         }
       }
       // Optional PR label on regression (#131).
@@ -384,7 +579,7 @@ export async function run(): Promise<void> {
           try {
             await appendToHistory(token, historyBranch, snapshotPath);
           } catch (e) {
-            core.warning(`Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch}: ${e}`);
+            core.warning(formatHistoryPermissionWarning(e, historyBranch));
           }
         }
       }
@@ -394,9 +589,14 @@ export async function run(): Promise<void> {
     core.setOutput('regression_detected', regressionFailed.toString());
 
     if (regressionFailed) {
-      core.setFailed(execute
+      const msg = execute
         ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
-        : 'Resource cost regression detected! Check the PR comment for details.');
+        : 'Resource cost regression detected! Check the PR comment for details.';
+      if (failOnRegression) {
+        core.setFailed(msg);
+      } else {
+        core.warning(msg);
+      }
     }
 
   } catch (error) {

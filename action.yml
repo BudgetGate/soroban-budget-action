@@ -63,10 +63,31 @@ inputs:
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
+  fail-on-regression:
+    description: 'true to fail the step when core exits 1 (default true); false to warn instead so teams can adopt BudgetGate gradually'
+    required: false
+    default: 'true'
+  report-path:
+    description: 'Optional file path to write the Markdown report to (defaults to a unique file in RUNNER_TEMP)'
+    required: false
+  comment-header:
+    description: 'Markdown text or relative file path to place above the report in PR comments and the job summary'
+    required: false
+  comment-footer:
+    description: 'Markdown text or relative file path to place below the report in PR comments and the job summary'
+    required: false
+  comment-header-on-failure:
+    description: 'Markdown text or relative file path to place above the report when a regression or failure occurs (overrides comment-header)'
+    required: false
+  comment-footer-on-failure:
+    description: 'Markdown text or relative file path to place below the report when a regression or failure occurs (overrides comment-footer)'
+    required: false
 
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  report-path:
+    description: 'Path to the UTF-8 Markdown report file written by this run'
 
 runs:
   using: 'node24'

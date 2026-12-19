@@ -90,6 +90,52 @@ jobs:
 
 [`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a single-contract workflow with a committed fixture, and a monorepo workflow that only runs when contract code changes.
 
+## Gradual adoption (warn-only mode)
+
+Set `fail-on-regression: false` to emit a warning instead of failing the step when `soroban-budget-core` exits `1`. The PR comment, job summary, and `regression_detected` output still report the regression, while real errors (such as a broken RPC or missing baseline, exit code `2`) still fail the step.
+
+Once your team is comfortable with the reports, switch `fail-on-regression` to `true` (the default) and mark the job as a required status check.
+
+## Uploading the report as an artifact
+
+Every run writes the UTF-8 Markdown report (the same content as the job summary) to a unique file in `RUNNER_TEMP` and sets the `report-path` output (or you can pass a custom `report-path` input):
+
+```yaml
+- name: Run BudgetGate
+  id: budgetgate
+  uses: BudgetGate/soroban-budget-action@v0
+  with:
+    fixture-path: fixture.json
+
+- name: Upload budget report
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: budget-report
+    path: ${{ steps.budgetgate.outputs.report-path }}
+```
+
+## Customizing comment text
+
+Use `comment-header` and `comment-footer` (or `comment-header-on-failure` / `comment-footer-on-failure`) to add Markdown or a relative file path (read from the base commit on PRs) around the report:
+
+```yaml
+with:
+  comment-footer-on-failure: 'See our [budget policy](docs/budget-policy.md) for how to request an increase ({{run_url}}).'
+```
+
+Supported placeholders: `{{result}}` (`passing`, `regression`, or `failed`), `{{commit}}`, and `{{run_url}}`.
+
+## Permissions
+
+| Feature | Required `GITHUB_TOKEN` permission |
+| --- | --- |
+| PR comment (`comment`) | `pull-requests: write` |
+| History branch (`history-branch`) | `contents: write` |
+| Regression label (`regression-label`) | `issues: write` (or `pull-requests: write`) |
+| Regression issue (`issue-on-regression`) | `issues: write` |
+| Check run (`check-name`) | `checks: write` |
+
 ## Development
 
 How a run works and why: [ARCHITECTURE.md](ARCHITECTURE.md). Changes per release: [CHANGELOG.md](CHANGELOG.md).
