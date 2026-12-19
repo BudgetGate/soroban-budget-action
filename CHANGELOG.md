@@ -9,6 +9,7 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 - Outputs `baseline-source` (`file`, `base-commit`, `release`, `cache`, `cache-other-commit`, `none` or `unusable`), `baseline-commit`, `baseline-generated-at` and `baseline-age-days`, and the input `require-baseline` (default `false`), which fails the step when there is no real baseline. A baseline whose `schema_version` core does not read is now compared as an empty one (`unusable`, every function new, with a note) instead of failing the run with exit 2 (#113).
 
 ### Changed
+- The log is grouped into Download core, Baseline, Measurement, Report and Saving, each decision says why in plain words, and the result is the last line, outside the groups. With step debugging on, it shows the event, the base commit, the cache keys tried and how each input was read, never the token or the RPC URL. The job summary ends with the time of each phase (#148).
 - The report's first line states the result in words with a symbol (`✅ Budget Gate: Passing`, `❌ Regression detected`, `❌ Check failed`, `⚠️ Run failed`), so it shows in email notifications and to screen readers, and the comment no longer loads a badge from img.shields.io unless the new input `status-badge` is `true`. The log's last line and the step's failure annotation use the same words (#151).
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 

@@ -9,6 +9,7 @@ import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
+import { debugInputs, Phases } from './phases';
 import { setSnapshotOutputs } from './snapshot-output';
 import { runStatus, statusHeader, statusText } from './status';
 
@@ -109,7 +110,19 @@ export function isTruthy(value: string): boolean {
   return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
 
+// Every input the Action reads, for the debug log.
+const INPUT_NAMES = ['github-token', 'baseline-path', 'new-path', 'fixture-path', 'rpc-url', 'binary-path', 'binary-version', 'execute', 'history-branch', 'working-directory', 'save-on', 'baseline-branches', 'baseline-release', 'override-label', 'comment', 'regression-label', 'issue-on-regression', 'check-name', 'status-badge', 'require-baseline'];
+
+// finish closes the log's groups and adds the timing table, so the result is the last line and
+// is outside every group.
+async function finish(phases: Phases): Promise<void> {
+  phases.end();
+  const table = phases.table();
+  if (table) await writeSummary(table);
+}
+
 export async function run(): Promise<void> {
+  const phases = new Phases();
   try {
     const token = core.getInput('github-token');
     const baselinePath = core.getInput('baseline-path') || 'baseline.json';
@@ -152,14 +165,22 @@ export async function run(): Promise<void> {
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
+    debugInputs(INPUT_NAMES);
+    const pr = github.context.payload.pull_request;
+    core.debug(`event ${github.context.eventName || '(none)'} on ${github.context.ref || '(no ref)'} at ${github.context.sha || '(no sha)'}${pr ? `, pull request #${pr.number} with base ${pr.base?.sha ?? '(unknown)'}` : `, previous commit ${github.context.payload.before || '(unknown)'}`}`);
 
+    phases.start('Download core');
     // Default binary-version comes from action.yml (0.2.8, the tested core).
     // Download binary if version is specified
     const useRelease = Boolean(binaryVersion && !binaryPath);
     if (useRelease) {
+      core.info(`Downloading core ${binaryVersion}, because binary-version is set and binary-path is not.`);
       binaryPath = await downloadCore(binaryVersion);
     } else if (!binaryPath) {
       binaryPath = './budget-core';
+      core.info('Using ./budget-core, because neither binary-path nor binary-version is set.');
+    } else {
+      core.info(`Using ${binaryPath} from binary-path${binaryVersion ? ', which wins over binary-version' : ''}.`);
     }
 
     if (!useRelease) {
@@ -179,7 +200,9 @@ export async function run(): Promise<void> {
     } catch {
       coreVersion = 'unknown';
     }
+    core.info(`Core version: ${coreVersion}`);
 
+    phases.start('Baseline');
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
     if (github.context.payload.pull_request && commentMode === 'always') {
@@ -203,6 +226,9 @@ export async function run(): Promise<void> {
       }
       baseline.note = baseline.note ? `${baseline.note}\n\n${line}` : line;
     }
+    core.info(`Baseline: ${baseline.source}${facts.commit ? ` (commit ${facts.commit.substring(0, 7)})` : ''}, at ${baseline.path}.`);
+
+    phases.start('Measurement');
     core.info(`Running Soroban Budget Guard Core against ${baseline.path}`);
 
     let output = '';
@@ -232,7 +258,7 @@ export async function run(): Promise<void> {
       core.setOutput('regression_detected', 'false');
       setSnapshotOutputs();
       const detail = errorOutput.trim() || 'no error output';
-      core.setFailed(`${statusText('run-failed')} soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
+      phases.start('Report');
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
       await writeSummary(failedRunComment(exitCode, details, badge));
@@ -241,6 +267,8 @@ export async function run(): Promise<void> {
       } catch (e) {
         core.warning(`Could not update the PR comment: ${e}`);
       }
+      await finish(phases);
+      core.setFailed(`${statusText('run-failed')} soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       return;
     }
     // Set before anything else can fail, so a later step gets the snapshot even when commenting or
@@ -250,6 +278,9 @@ export async function run(): Promise<void> {
       core.info(errorOutput.trim());
     }
 
+    core.info(`Core exited with ${exitCode}.`);
+
+    phases.start('Report');
     const hasRegression = exitCode === 1;
     // With execute, exit 1 can also mean a call failed on the network; the report says which.
     const status = runStatus(exitCode, execute);
@@ -415,7 +446,9 @@ export async function run(): Promise<void> {
           core.warning(`Could not open regression issue: ${e}`);
         }
       }
+      phases.start('Saving');
       if (shouldSaveBaseline(saveOn, baselineBranchList)) {
+        core.info(`Saving ${snapshotPath} as the baseline, because event ${github.context.eventName || 'push'} on ${(github.context.ref || '').replace('refs/heads/', '')} is in save-on and baseline-branches.`);
         await saveBaseline(snapshotPath);
         if (historyBranch && isDefaultBranchPush()) {
           try {
@@ -429,6 +462,7 @@ export async function run(): Promise<void> {
 
     const regressionFailed = hasRegression && !acceptedOverride;
     core.setOutput('regression_detected', regressionFailed.toString());
+    await finish(phases);
 
     // require-baseline (#113): a protected branch must not pass without a real comparison. The
     // report is already posted, so it says why.
@@ -446,6 +480,9 @@ export async function run(): Promise<void> {
     }
 
   } catch (error) {
+    // A step that fails in the middle of a phase still closes its group, so the error is the last
+    // line and is not hidden inside a collapsed group.
+    await finish(phases);
     // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
     core.setFailed(error instanceof Error ? error.message : String(error));
   }

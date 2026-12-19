@@ -86,6 +86,7 @@ async function findBaseline(baselinePath: string, token: string, releaseBaseline
     if (fromRelease) return fromRelease;
   }
   if (!fs.existsSync(baselinePath)) {
+    core.info(`Looking for a cached baseline, because ${baselinePath} does not exist.`);
     return resolveCachedBaseline(baselinePath);
   }
   const pr = github.context.payload.pull_request;
@@ -139,8 +140,10 @@ async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
     core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
   }
   const exactKey = `${BASELINE_CACHE_PREFIX}${baseSha}`;
+  core.debug(`cache restore: key ${exactKey}, else the newest key starting with ${BASELINE_CACHE_PREFIX}, at ${BASELINE_CACHE_PATH}`);
   try {
     const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
+    core.debug(`cache restore result: ${key ?? 'no entry'}`);
     if (key) {
       core.info(`Restored baseline from cache entry ${key}.`);
       const keyCommit = key.substring(BASELINE_CACHE_PREFIX.length);

@@ -48900,6 +48900,7 @@ async function findBaseline(baselinePath, token, releaseBaseline) {
             return fromRelease;
     }
     if (!fs.existsSync(baselinePath)) {
+        core.info(`Looking for a cached baseline, because ${baselinePath} does not exist.`);
         return resolveCachedBaseline(baselinePath);
     }
     const pr = github.context.payload.pull_request;
@@ -48951,8 +48952,10 @@ async function resolveCachedBaseline(baselinePath) {
         core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
     }
     const exactKey = `${exports.BASELINE_CACHE_PREFIX}${baseSha}`;
+    core.debug(`cache restore: key ${exactKey}, else the newest key starting with ${exports.BASELINE_CACHE_PREFIX}, at ${exports.BASELINE_CACHE_PATH}`);
     try {
         const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [exports.BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
+        core.debug(`cache restore result: ${key ?? 'no entry'}`);
         if (key) {
             core.info(`Restored baseline from cache entry ${key}.`);
             const keyCommit = key.substring(exports.BASELINE_CACHE_PREFIX.length);
@@ -49682,6 +49685,94 @@ async function writeHistory(token, branch, snapshot) {
 
 /***/ },
 
+/***/ 20119
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.Phases = void 0;
+exports.debugInputs = debugInputs;
+const core = __importStar(__nccwpck_require__(37484));
+// Phases groups the log by what the run is doing (#148): one collapsible group per phase, ended
+// before the next starts or when the run stops, and the time each took for the job summary.
+// The Actions log does not nest groups, so only one is open at a time.
+class Phases {
+    constructor(now = Date.now) {
+        this.now = now;
+        this.timings = [];
+    }
+    start(name) {
+        this.end();
+        core.startGroup(name);
+        this.current = { name, started: this.now() };
+    }
+    // end closes the open group, if any; calling it again does nothing, so every way out of the run
+    // can call it.
+    end() {
+        if (!this.current)
+            return;
+        core.endGroup();
+        this.timings.push([this.current.name, this.now() - this.current.started]);
+        this.current = undefined;
+    }
+    // table is the job summary's timing table: every phase that ran, in order.
+    table() {
+        if (!this.timings.length)
+            return '';
+        const rows = this.timings.map(([name, ms]) => `| ${name} | ${(ms / 1000).toFixed(1)} s |`).join('\n');
+        return `\n\n<details><summary>Time per phase</summary>\n\n| Phase | Time |\n|---|---:|\n${rows}\n\n</details>\n`;
+    }
+}
+exports.Phases = Phases;
+// Inputs whose values are never written to the log, even with debugging on: the token, and the
+// RPC URL, which often carries a provider key.
+const HIDDEN_INPUTS = new Set(['github-token', 'rpc-url']);
+// debugInputs writes how each input was read, for a maintainer answering a bug report.
+function debugInputs(names) {
+    for (const name of names) {
+        const value = core.getInput(name);
+        const shown = value === '' ? '(empty)' : HIDDEN_INPUTS.has(name) ? '(set, not shown)' : JSON.stringify(value);
+        core.debug(`input ${name}: ${shown}`);
+    }
+}
+
+
+/***/ },
+
 /***/ 79786
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -49736,6 +49827,7 @@ const committed_files_1 = __nccwpck_require__(39679);
 const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
+const phases_1 = __nccwpck_require__(20119);
 const snapshot_output_1 = __nccwpck_require__(95761);
 const status_1 = __nccwpck_require__(65565);
 // writeSummary adds text to the job summary. A failure to write it is a warning.
@@ -49833,7 +49925,18 @@ function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
     return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
+// Every input the Action reads, for the debug log.
+const INPUT_NAMES = ['github-token', 'baseline-path', 'new-path', 'fixture-path', 'rpc-url', 'binary-path', 'binary-version', 'execute', 'history-branch', 'working-directory', 'save-on', 'baseline-branches', 'baseline-release', 'override-label', 'comment', 'regression-label', 'issue-on-regression', 'check-name', 'status-badge', 'require-baseline'];
+// finish closes the log's groups and adds the timing table, so the result is the last line and
+// is outside every group.
+async function finish(phases) {
+    phases.end();
+    const table = phases.table();
+    if (table)
+        await writeSummary(table);
+}
 async function run() {
+    const phases = new phases_1.Phases();
     try {
         const token = core.getInput('github-token');
         const baselinePath = core.getInput('baseline-path') || 'baseline.json';
@@ -49876,14 +49979,23 @@ async function run() {
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
         }
+        (0, phases_1.debugInputs)(INPUT_NAMES);
+        const pr = github.context.payload.pull_request;
+        core.debug(`event ${github.context.eventName || '(none)'} on ${github.context.ref || '(no ref)'} at ${github.context.sha || '(no sha)'}${pr ? `, pull request #${pr.number} with base ${pr.base?.sha ?? '(unknown)'}` : `, previous commit ${github.context.payload.before || '(unknown)'}`}`);
+        phases.start('Download core');
         // Default binary-version comes from action.yml (0.2.8, the tested core).
         // Download binary if version is specified
         const useRelease = Boolean(binaryVersion && !binaryPath);
         if (useRelease) {
+            core.info(`Downloading core ${binaryVersion}, because binary-version is set and binary-path is not.`);
             binaryPath = await (0, core_binary_1.downloadCore)(binaryVersion);
         }
         else if (!binaryPath) {
             binaryPath = './budget-core';
+            core.info('Using ./budget-core, because neither binary-path nor binary-version is set.');
+        }
+        else {
+            core.info(`Using ${binaryPath} from binary-path${binaryVersion ? ', which wins over binary-version' : ''}.`);
         }
         if (!useRelease) {
             await (0, committed_files_1.rejectPullRequestFile)(binaryPath, 'The core binary', 'Use binary-version, or build core in an earlier step without committing it.');
@@ -49903,6 +50015,8 @@ async function run() {
         catch {
             coreVersion = 'unknown';
         }
+        core.info(`Core version: ${coreVersion}`);
+        phases.start('Baseline');
         // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
         // the note could stay on a comment this run leaves alone.
         if (github.context.payload.pull_request && commentMode === 'always') {
@@ -49925,6 +50039,8 @@ async function run() {
             }
             baseline.note = baseline.note ? `${baseline.note}\n\n${line}` : line;
         }
+        core.info(`Baseline: ${baseline.source}${facts.commit ? ` (commit ${facts.commit.substring(0, 7)})` : ''}, at ${baseline.path}.`);
+        phases.start('Measurement');
         core.info(`Running Soroban Budget Guard Core against ${baseline.path}`);
         let output = '';
         let errorOutput = '';
@@ -49948,7 +50064,7 @@ async function run() {
             core.setOutput('regression_detected', 'false');
             (0, snapshot_output_1.setSnapshotOutputs)();
             const detail = errorOutput.trim() || 'no error output';
-            core.setFailed(`${(0, status_1.statusText)('run-failed')} soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
+            phases.start('Report');
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
             const details = { commitSha: github.context.sha, coreVersion };
             await writeSummary((0, comment_1.failedRunComment)(exitCode, details, badge));
@@ -49958,6 +50074,8 @@ async function run() {
             catch (e) {
                 core.warning(`Could not update the PR comment: ${e}`);
             }
+            await finish(phases);
+            core.setFailed(`${(0, status_1.statusText)('run-failed')} soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
             return;
         }
         // Set before anything else can fail, so a later step gets the snapshot even when commenting or
@@ -49966,6 +50084,8 @@ async function run() {
         if (errorOutput.trim()) {
             core.info(errorOutput.trim());
         }
+        core.info(`Core exited with ${exitCode}.`);
+        phases.start('Report');
         const hasRegression = exitCode === 1;
         // With execute, exit 1 can also mean a call failed on the network; the report says which.
         const status = (0, status_1.runStatus)(exitCode, execute);
@@ -50147,7 +50267,9 @@ async function run() {
                     core.warning(`Could not open regression issue: ${e}`);
                 }
             }
+            phases.start('Saving');
             if (shouldSaveBaseline(saveOn, baselineBranchList)) {
+                core.info(`Saving ${snapshotPath} as the baseline, because event ${github.context.eventName || 'push'} on ${(github.context.ref || '').replace('refs/heads/', '')} is in save-on and baseline-branches.`);
                 await (0, baseline_1.saveBaseline)(snapshotPath);
                 if (historyBranch && isDefaultBranchPush()) {
                     try {
@@ -50161,6 +50283,7 @@ async function run() {
         }
         const regressionFailed = hasRegression && !acceptedOverride;
         core.setOutput('regression_detected', regressionFailed.toString());
+        await finish(phases);
         // require-baseline (#113): a protected branch must not pass without a real comparison. The
         // report is already posted, so it says why.
         if (requireBaseline && !(0, baseline_1.isRealBaseline)(baseline.source)) {
@@ -50178,6 +50301,9 @@ async function run() {
         }
     }
     catch (error) {
+        // A step that fails in the middle of a phase still closes its group, so the error is the last
+        // line and is not hidden inside a collapsed group.
+        await finish(phases);
         // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
         core.setFailed(error instanceof Error ? error.message : String(error));
     }
