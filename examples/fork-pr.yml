@@ -20,10 +20,11 @@ jobs:
         with:
           fixture-path: budget/fixture.json
           binary-version: '0.2.8'
+          report-path: budgetgate-report.md
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: budgetgate-report-${{ github.event.pull_request.number }}
-          path: new.json
+          path: budgetgate-report.md
           if-no-files-found: ignore

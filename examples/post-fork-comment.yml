@@ -28,7 +28,11 @@ jobs:
       - name: Find the report and its pull request number
         id: find
         run: |
-          report=$(find reports -name new.json | head -1)
+          report=$(find reports -name budgetgate-report.md | head -1)
+          if [ -z "$report" ]; then
+            echo "No Budget Gate report artifact found; skipping comment."
+            exit 0
+          fi
           echo "report=$report" >> "$GITHUB_OUTPUT"
           dir=$(dirname "$report")
           pr=${dir##*-}

@@ -42,7 +42,7 @@ inputs:
     required: false
     default: 'false'
   report-path:
-    description: 'Path to a report file to post when post-comment is true'
+    description: 'Path to write the report file when measuring (for fork workflows), or to read and post when post-comment is true'
     required: false
   pr-number:
     description: 'Pull request number the report belongs to; validated against the workflow run when posting'
