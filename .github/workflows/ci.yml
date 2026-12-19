@@ -44,6 +44,11 @@ jobs:
         name: dist
         path: dist/
 
+    # An ESM-only dependency cannot be required from this CommonJS bundle (A5, A21). Loading the
+    # bundle does not run the Action: src/index.ts only calls run() as the main module.
+    - name: Bundle loads its dependencies from CommonJS
+      run: node .github/scripts/check_commonjs.mjs
+
     - run: npm test
 
     - name: Report bundle size

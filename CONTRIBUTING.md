@@ -25,6 +25,10 @@ The Action runs `soroban-budget-core`, which lives in its own repository. To try
 
 CI rebuilds `dist/` and fails if any file in it is changed, added or missing compared with the commit. A build made on Windows can differ from CI's Linux build. When the check fails, the run uploads its own build as the `dist` artifact: download it with `gh run download <run-id> -n dist -D dist` and commit those files.
 
+### ESM-only dependencies
+
+`dist/` is a CommonJS bundle. A runtime dependency that only ships an ES module cannot be required from it, and ncc then bundles a "Cannot find module" stub in its place, with every other check green: `@actions/cache` 6.x did that (A5), and so did the `@actions/*` majors (A21). That is why `package.json` keeps them at their last CommonJS majors. CI's `build-and-test` job runs `node .github/scripts/check_commonjs.mjs` after the build: it fails when an installed runtime dependency has no entry CommonJS can load, when `dist/index.js` cannot be required, or when a file in `dist/` has such a stub. When it fails, keep the dependency at its last CommonJS version (Dependabot's ignore list already does that for the known majors).
+
 ## Rules for changes
 
 - **Measurement belongs in core.** This repo runs the core binary and reports its result. Do not reimplement diffing, thresholds or RPC calls here.

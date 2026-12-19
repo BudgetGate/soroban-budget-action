@@ -8,6 +8,9 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 - Inputs are checked before anything is downloaded or run: a `binary-version` that is not a release version (for example `v0.2.3`), a missing `fixture-path`, or a missing `new-path` / `new.json` fails the step with a message naming the input; `rpc-url` without `fixture-path`, and a `baseline-path` that is not a file, warn. The log says when `binary-path` wins over `binary-version` (#68).
 - A binary downloaded with `binary-version` is run once with `--help` before it measures anything; one the runner cannot execute fails the step, naming the asset and pointing at `binary-path`, instead of failing later as a core error with a failed-run comment (#67).
 
+### CI
+- `build-and-test` checks that the CommonJS bundle can load every runtime dependency (`.github/scripts/check_commonjs.mjs`): installed metadata with no CommonJS entry, a `dist/index.js` that cannot be required, or an ncc "Cannot find module" stub in any `dist/` file fails it (#73).
+
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 
