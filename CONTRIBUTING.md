@@ -41,6 +41,17 @@ CI rebuilds `dist/` and fails if any file in it is changed, added or missing com
 
 The `core-canary.yml` workflow builds `soroban-budget-core` from `main` every Monday and runs this Action against its fixtures on testnet. It never blocks pull requests. When it fails, check the run log: a core build failure points at core, an Action exit code 1 points at a regression in core or the Action, and exit code 2 points at wiring. Fix on `main` of the affected repo and re-run the workflow.
 
+## Runtime advisories
+
+`npm audit --omit=dev` checks the dependencies bundled into `dist/`: the code users run. It blocks a release (the Release workflow's `check` job, together with `npm audit signatures` and the malware scan), and the weekly Release audit workflow runs it on the newest release and on `main`, saying which of the two is affected. When it finds an advisory:
+
+1. Bump the dependency (merge Dependabot's runtime update PR, or update `package-lock.json` yourself). Never lower `--audit-level`, allowlist the advisory or add `continue-on-error`.
+2. Rebuild and commit `dist/` in the same PR (see above).
+3. When the release is affected, release a new version once the fix is on `main`.
+4. Move the pins in the README and `examples/` to that version.
+
+If only `main` is affected, users of the release are not: fix it before the next release.
+
 ## Malware scan
 
 Every PR is scanned with ClamAV, dependencies included. `python3 .github/scripts/check_files.py` also rejects what a virus scanner can miss:
