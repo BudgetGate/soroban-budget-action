@@ -79,6 +79,24 @@ describe('soroban-budget-action', () => {
       expect(mockSetFailed).not.toHaveBeenCalled();
     });
 
+    it('converts an indented history to one snapshot per line on the next write (#193)', async () => {
+      const indented = `${JSON.stringify({ snapshots: [entry('a'), entry('b')] }, null, 2)}\n`;
+      repos.getContent.mockResolvedValue({ data: { type: 'file', sha: 'filesha', content: Buffer.from(indented).toString('base64') } });
+
+      await run();
+
+      const written = Buffer.from(repos.createOrUpdateFileContents.mock.calls[0][0].content, 'base64').toString('utf8');
+      expect(written).toBe(`{"snapshots":[\n${JSON.stringify(entry('a'))},\n${JSON.stringify(entry('b'))},\n${JSON.stringify(NEW_SNAPSHOT)}\n]}\n`);
+    });
+
+    it('creates a new history in the compact format', async () => {
+      repos.getBranch.mockRejectedValue(notFound);
+
+      await run();
+
+      expect(git.createTree.mock.calls[0][0].tree[0].content).toBe(`{"snapshots":[\n${JSON.stringify(NEW_SNAPSHOT)}\n]}\n`);
+    });
+
     it('reads a history over 1 MB through the blob API', async () => {
       // The Contents API answers files over 1 MB with an empty content and encoding "none".
       repos.getContent.mockResolvedValue({ data: { type: 'file', sha: 'filesha', size: 1_500_000, encoding: 'none', content: '' } });

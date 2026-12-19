@@ -49569,6 +49569,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
 exports.appendToHistory = appendToHistory;
+exports.serializeHistory = serializeHistory;
 exports.checkedHistory = checkedHistory;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49600,6 +49601,19 @@ const HISTORY_WRITE_ATTEMPTS = 3;
 function isWriteConflict(e) {
     const status = typeof e === 'object' && e !== null ? e.status : undefined;
     return status === 409 || status === 422;
+}
+// serializeHistory writes the history as compact JSON with one snapshot per line (#193):
+//
+//   {"snapshots":[
+//   {...},
+//   {...}
+//   ]}
+//
+// Indentation roughly doubled the file, which every dashboard visit downloads, while one line per
+// snapshot keeps a Git diff of the branch readable: a write adds a line (and drops the first once
+// HISTORY_LIMIT is reached). It is the same JSON value, so readers need no change.
+function serializeHistory(snapshots) {
+    return `{"snapshots":[\n${snapshots.map((s) => JSON.stringify(s)).join(',\n')}\n]}\n`;
 }
 // checkedHistory parses an existing history file and checks it before it is extended (#199). A
 // damaged file throws, so it is never overwritten, with what to change to repair it. Each entry
@@ -49642,7 +49656,7 @@ async function writeHistory(token, branch, snapshot) {
         branchExists = false;
     }
     if (!branchExists) {
-        const content = `${JSON.stringify({ snapshots: [snapshot] }, null, 2)}\n`;
+        const content = serializeHistory([snapshot]);
         const tree = await octokit.rest.git.createTree({ owner, repo, tree: [{ path: exports.HISTORY_FILE, mode: '100644', type: 'blob', content }] });
         const commit = await octokit.rest.git.createCommit({ owner, repo, message, tree: tree.data.sha, parents: [] });
         await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
@@ -49657,7 +49671,9 @@ async function writeHistory(token, branch, snapshot) {
             throw new Error(`${exports.HISTORY_FILE} on ${branch} is not a file`);
         }
         // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
-        // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
+        // to 100 MB. Written compactly (serializeHistory), 200 snapshots of a contract with 20
+        // functions are about 775 KB, under the limit; indented, as versions up to v0.2.4 wrote them,
+        // about 1.25 MB, which needed the blob API.
         let encoded = existing.data.content;
         if (!encoded && existing.data.size > 0) {
             const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
@@ -49671,7 +49687,9 @@ async function writeHistory(token, branch, snapshot) {
             throw e;
     }
     snapshots = [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
-    const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
+    // Every write rewrites the whole file, so an indented file from an older version is converted
+    // here, from the snapshots just read; a concurrent write is retried by appendToHistory.
+    const content = Buffer.from(serializeHistory(snapshots)).toString('base64');
     await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.HISTORY_FILE, branch, message, content, sha: fileSha });
     core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
 }
