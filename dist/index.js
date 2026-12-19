@@ -48836,12 +48836,15 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.BASE_BASELINE_PATH = exports.BASELINE_CACHE_PREFIX = exports.BASELINE_CACHE_PATH = void 0;
+exports.measurementScope = measurementScope;
+exports.baselineCachePrefix = baselineCachePrefix;
 exports.resolveBaseline = resolveBaseline;
 exports.saveBaseline = saveBaseline;
 const cache = __importStar(__nccwpck_require__(44220));
 const core = __importStar(__nccwpck_require__(31308));
 const exec = __importStar(__nccwpck_require__(89060));
 const github = __importStar(__nccwpck_require__(75852));
+const crypto = __importStar(__nccwpck_require__(76982));
 const fs = __importStar(__nccwpck_require__(79896));
 const path = __importStar(__nccwpck_require__(16928));
 const committed_files_1 = __nccwpck_require__(4101);
@@ -48853,6 +48856,20 @@ exports.BASELINE_CACHE_PATH = '.budgetgate/baseline.json';
 // never restore entries saved elsewhere. It changes nothing on Linux and macOS.
 const CROSS_OS_CACHE = true;
 exports.BASELINE_CACHE_PREFIX = 'budgetgate-baseline-';
+// measurementScope names one measurement (#65): its fixture-path, else the snapshot it compares
+// (new-path, default new.json). Two Budget Gate steps in one workflow measure different files, so
+// they get separate cache entries and snapshot paths. The core version is not part of it: a
+// different binary-version measures the same thing. The path is normalised so that
+// "./budget/fixture.json" and "budget/fixture.json" are the same measurement.
+function measurementScope(fixturePath, newPath) {
+    const id = path.posix.normalize((fixturePath || newPath || 'new.json').replace(/\\/g, '/')).replace(/^\.\//, '');
+    return crypto.createHash('sha256').update(id).digest('hex').substring(0, 12);
+}
+// baselineCachePrefix is the start of every cache key of one measurement. It ends in "-", so it
+// never matches another measurement's keys, or the unscoped keys saved before #65.
+function baselineCachePrefix(scope) {
+    return `${exports.BASELINE_CACHE_PREFIX}${scope}-`;
+}
 // A baseline with no functions: core then reports every function as new.
 const EMPTY_BASELINE = '{"schema_version":"2.0","functions":[]}\n';
 // Where the base commit's copy of a committed baseline file is written on pull requests.
@@ -48861,14 +48878,14 @@ exports.BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-async function resolveBaseline(baselinePath, token, releaseBaseline) {
+async function resolveBaseline(baselinePath, token, scope, releaseBaseline) {
     if (releaseBaseline) {
         const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
         if (fromRelease)
             return fromRelease;
     }
     if (!fs.existsSync(baselinePath)) {
-        return resolveCachedBaseline(baselinePath);
+        return resolveCachedBaseline(baselinePath, scope);
     }
     const pr = github.context.payload.pull_request;
     const tracked = pr ? await (0, committed_files_1.trackedPath)(baselinePath) : undefined;
@@ -48891,13 +48908,13 @@ async function resolveBaseline(baselinePath, token, releaseBaseline) {
         };
     }
     core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
-    const cached = await resolveCachedBaseline(baselinePath);
+    const cached = await resolveCachedBaseline(baselinePath, scope);
     const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
     return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
-async function resolveCachedBaseline(baselinePath) {
+async function resolveCachedBaseline(baselinePath, scope) {
     const pr = github.context.payload.pull_request;
     const eventBaseSha = pr?.base?.sha ?? github.context.payload.before ?? '';
     // When the run checks out a merge commit, its second parent is the base commit that was actually
@@ -48917,9 +48934,10 @@ async function resolveCachedBaseline(baselinePath) {
     catch (e) {
         core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
     }
-    const exactKey = `${exports.BASELINE_CACHE_PREFIX}${baseSha}`;
+    const prefix = baselineCachePrefix(scope);
+    const exactKey = `${prefix}${baseSha}`;
     try {
-        const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [exports.BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
+        const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, [prefix], undefined, CROSS_OS_CACHE);
         if (key) {
             core.info(`Restored baseline from cache entry ${key}.`);
             if (key === exactKey) {
@@ -48930,7 +48948,7 @@ async function resolveCachedBaseline(baselinePath) {
             core.warning(`No baseline was cached for ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'this run'}; comparing against ${key} instead.`);
             return {
                 path: exports.BASELINE_CACHE_PATH,
-                note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(exports.BASELINE_CACHE_PREFIX.length, exports.BASELINE_CACHE_PREFIX.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
+                note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(prefix.length, prefix.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
             };
         }
         core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
@@ -48946,13 +48964,13 @@ async function resolveCachedBaseline(baselinePath) {
     };
 }
 // saveBaseline caches the snapshot that was just compared as the baseline for this commit.
-async function saveBaseline(snapshotPath) {
+async function saveBaseline(snapshotPath, scope) {
     try {
         if (path.resolve(snapshotPath) !== path.resolve(exports.BASELINE_CACHE_PATH)) {
             fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
             fs.copyFileSync(snapshotPath, exports.BASELINE_CACHE_PATH);
         }
-        const key = `${exports.BASELINE_CACHE_PREFIX}${github.context.sha}`;
+        const key = `${baselineCachePrefix(scope)}${github.context.sha}`;
         const cacheId = await cache.saveCache([exports.BASELINE_CACHE_PATH], key, undefined, CROSS_OS_CACHE);
         core.info(`Saved baseline to cache entry ${key} (id ${cacheId}).`);
     }
@@ -49860,7 +49878,8 @@ async function run() {
         if (github.context.payload.pull_request && commentMode === 'always') {
             await (0, comment_1.markCommentInProgress)(token);
         }
-        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline);
+        const scope = (0, baseline_1.measurementScope)(fixturePath, newPath);
+        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, scope, releaseBaseline);
         // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
         try {
             const raw = fs.readFileSync(baseline.path, 'utf8');
@@ -49897,8 +49916,14 @@ async function run() {
             }
         };
         options.ignoreReturnCode = true;
-        // The snapshot core compares against the baseline; it becomes the next baseline on the default branch.
-        const snapshotPath = fixturePath ? 'new.json' : newPath || 'new.json';
+        // The snapshot core compares against the baseline; it becomes the next baseline on the default
+        // branch. A fixture run writes it under .budgetgate/, named by the measurement, so two steps in
+        // one job do not overwrite each other's (#65).
+        const snapshotPath = fixturePath ? `.budgetgate/snapshot-${scope}.json` : newPath || 'new.json';
+        if (fixturePath) {
+            fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+            core.info(`Core writes the measured snapshot to ${snapshotPath}.`);
+        }
         const args = (0, core_args_1.coreArgs)({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute });
         const exitCode = await exec.exec(binaryPath, args, options);
         // Flush what the decoders still hold: bytes of a character core never finished.
@@ -50112,7 +50137,7 @@ async function run() {
                 }
             }
             if (shouldSaveBaseline(saveOn, baselineBranchList)) {
-                await (0, baseline_1.saveBaseline)(snapshotPath);
+                await (0, baseline_1.saveBaseline)(snapshotPath, scope);
                 if (historyBranch && isDefaultBranchPush()) {
                     try {
                         await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);

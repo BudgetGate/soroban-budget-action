@@ -2,6 +2,7 @@ import * as cache from '@actions/cache';
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as github from '@actions/github';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileAtCommit, trackedPath } from './committed-files';
@@ -14,6 +15,22 @@ export const BASELINE_CACHE_PATH = '.budgetgate/baseline.json';
 // never restore entries saved elsewhere. It changes nothing on Linux and macOS.
 const CROSS_OS_CACHE = true;
 export const BASELINE_CACHE_PREFIX = 'budgetgate-baseline-';
+
+// measurementScope names one measurement (#65): its fixture-path, else the snapshot it compares
+// (new-path, default new.json). Two Budget Gate steps in one workflow measure different files, so
+// they get separate cache entries and snapshot paths. The core version is not part of it: a
+// different binary-version measures the same thing. The path is normalised so that
+// "./budget/fixture.json" and "budget/fixture.json" are the same measurement.
+export function measurementScope(fixturePath: string, newPath: string): string {
+  const id = path.posix.normalize((fixturePath || newPath || 'new.json').replace(/\\/g, '/')).replace(/^\.\//, '');
+  return crypto.createHash('sha256').update(id).digest('hex').substring(0, 12);
+}
+
+// baselineCachePrefix is the start of every cache key of one measurement. It ends in "-", so it
+// never matches another measurement's keys, or the unscoped keys saved before #65.
+export function baselineCachePrefix(scope: string): string {
+  return `${BASELINE_CACHE_PREFIX}${scope}-`;
+}
 
 // A baseline with no functions: core then reports every function as new.
 const EMPTY_BASELINE = '{"schema_version":"2.0","functions":[]}\n';
@@ -31,13 +48,13 @@ export const BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-export async function resolveBaseline(baselinePath: string, token: string, releaseBaseline?: string): Promise<Baseline> {
+export async function resolveBaseline(baselinePath: string, token: string, scope: string, releaseBaseline?: string): Promise<Baseline> {
   if (releaseBaseline) {
     const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
     if (fromRelease) return fromRelease;
   }
   if (!fs.existsSync(baselinePath)) {
-    return resolveCachedBaseline(baselinePath);
+    return resolveCachedBaseline(baselinePath, scope);
   }
   const pr = github.context.payload.pull_request;
   const tracked = pr ? await trackedPath(baselinePath) : undefined;
@@ -62,14 +79,14 @@ export async function resolveBaseline(baselinePath: string, token: string, relea
   }
 
   core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
-  const cached = await resolveCachedBaseline(baselinePath);
+  const cached = await resolveCachedBaseline(baselinePath, scope);
   const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
   return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
-async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
+async function resolveCachedBaseline(baselinePath: string, scope: string): Promise<Baseline> {
   const pr = github.context.payload.pull_request;
   const eventBaseSha: string = pr?.base?.sha ?? github.context.payload.before ?? '';
   // When the run checks out a merge commit, its second parent is the base commit that was actually
@@ -88,9 +105,10 @@ async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
   } catch (e) {
     core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
   }
-  const exactKey = `${BASELINE_CACHE_PREFIX}${baseSha}`;
+  const prefix = baselineCachePrefix(scope);
+  const exactKey = `${prefix}${baseSha}`;
   try {
-    const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
+    const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [prefix], undefined, CROSS_OS_CACHE);
     if (key) {
       core.info(`Restored baseline from cache entry ${key}.`);
       if (key === exactKey) {
@@ -101,7 +119,7 @@ async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
       core.warning(`No baseline was cached for ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'this run'}; comparing against ${key} instead.`);
       return {
         path: BASELINE_CACHE_PATH,
-        note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(BASELINE_CACHE_PREFIX.length, BASELINE_CACHE_PREFIX.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
+        note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(prefix.length, prefix.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
       };
     }
     core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
@@ -118,13 +136,13 @@ async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
 }
 
 // saveBaseline caches the snapshot that was just compared as the baseline for this commit.
-export async function saveBaseline(snapshotPath: string): Promise<void> {
+export async function saveBaseline(snapshotPath: string, scope: string): Promise<void> {
   try {
     if (path.resolve(snapshotPath) !== path.resolve(BASELINE_CACHE_PATH)) {
       fs.mkdirSync(path.dirname(BASELINE_CACHE_PATH), { recursive: true });
       fs.copyFileSync(snapshotPath, BASELINE_CACHE_PATH);
     }
-    const key = `${BASELINE_CACHE_PREFIX}${github.context.sha}`;
+    const key = `${baselineCachePrefix(scope)}${github.context.sha}`;
     const cacheId = await cache.saveCache([BASELINE_CACHE_PATH], key, undefined, CROSS_OS_CACHE);
     core.info(`Saved baseline to cache entry ${key} (id ${cacheId}).`);
   } catch (e) {

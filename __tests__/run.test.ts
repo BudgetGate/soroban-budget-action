@@ -3,7 +3,8 @@ import * as github from '@actions/github';
 import * as core from '@actions/core';
 import { COMMENT_MARKER } from '../src/comment';
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache, snapshotOf } from './helpers/mocks';
+import { baselineCachePrefix, measurementScope } from '../src/baseline';
 
 describe('soroban-budget-action', () => {
   it('runs the binary successfully and posts a comment with no regression', async () => {
@@ -171,21 +172,21 @@ describe('soroban-budget-action', () => {
     it('saves a baseline on a scheduled run when save-on includes schedule', async () => {
       event('refs/heads/main', 'schedule');
       mockGetInput.mockImplementation(inputs({ 'save-on': 'push,schedule' }));
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[]}');
         return 0;
       });
 
       await run();
 
-      expect(mockSaveCache).toHaveBeenCalledWith(['.budgetgate/baseline.json'], 'budgetgate-baseline-headsha', undefined, true);
+      expect(mockSaveCache).toHaveBeenCalledWith(['.budgetgate/baseline.json'], `${baselineCachePrefix(measurementScope('fixture.json', ''))}headsha`, undefined, true);
     });
 
     it('saves a baseline on a branch that matches baseline-branches', async () => {
       event('refs/heads/release/1.2', 'push');
       mockGetInput.mockImplementation(inputs({ 'baseline-branches': 'main,release/*' }));
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[]}');
         return 0;
       });
 
@@ -211,8 +212,8 @@ describe('soroban-budget-action', () => {
         writable: true,
       });
       mockGetInput.mockImplementation(inputs({ 'save-on': 'pull_request', 'baseline-branches': '*' }));
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[]}');
         return 0;
       });
 

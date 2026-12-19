@@ -3,7 +3,7 @@ import * as github from '@actions/github';
 import * as fs from 'fs';
 import { HISTORY_FILE, HISTORY_LIMIT } from '../src/history';
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockExec, mockPaginate } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockExec, mockPaginate, snapshotOf } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   describe('history', () => {
@@ -36,8 +36,8 @@ describe('soroban-budget-action', () => {
     beforeEach(() => {
       push('refs/heads/main');
       mockGetInput.mockImplementation(inputs());
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', JSON.stringify(NEW_SNAPSHOT));
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), JSON.stringify(NEW_SNAPSHOT));
         return 0;
       });
       repos = {

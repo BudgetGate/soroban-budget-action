@@ -2,9 +2,12 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
-import { BASELINE_CACHE_PATH, BASELINE_CACHE_PREFIX, BASE_BASELINE_PATH } from '../src/baseline';
+import { BASELINE_CACHE_PATH, BASE_BASELINE_PATH, baselineCachePrefix, measurementScope } from '../src/baseline';
+
+// The cache keys of the fixture.json measurement these tests run (#65).
+const BASELINE_CACHE_PREFIX = baselineCachePrefix(measurementScope('fixture.json', ''));
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockExec, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockRestoreCache, mockSaveCache } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockExec, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockRestoreCache, mockSaveCache, snapshotOf } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   describe('baseline', () => {
@@ -213,8 +216,8 @@ describe('soroban-budget-action', () => {
       ])('saves the new snapshot to the default branch cache after %s', async (_label, exitCode) => {
         push('refs/heads/trunk');
         mockGetInput.mockImplementation(inputs());
-        mockExec.mockImplementation(async () => {
-          fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
+        mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+          fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[{"name":"f"}]}');
           return exitCode;
         });
 
@@ -258,8 +261,8 @@ describe('soroban-budget-action', () => {
         push('refs/heads/trunk');
         mockGetInput.mockImplementation(inputs());
         mockSaveCache.mockRejectedValue(new Error('reserve failed'));
-        mockExec.mockImplementation(async () => {
-          fs.writeFileSync('new.json', EMPTY);
+        mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+          fs.writeFileSync(snapshotOf(args), EMPTY);
           return 0;
         });
 

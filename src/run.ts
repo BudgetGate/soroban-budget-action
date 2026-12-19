@@ -4,7 +4,7 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
-import { resolveBaseline, saveBaseline } from './baseline';
+import { measurementScope, resolveBaseline, saveBaseline } from './baseline';
 import { boundCommentBody, COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
@@ -147,7 +147,8 @@ export async function run(): Promise<void> {
       await markCommentInProgress(token);
     }
 
-    const baseline = await resolveBaseline(baselinePath, token, releaseBaseline);
+    const scope = measurementScope(fixturePath, newPath);
+    const baseline = await resolveBaseline(baselinePath, token, scope, releaseBaseline);
     // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
     try {
       const raw = fs.readFileSync(baseline.path, 'utf8');
@@ -187,8 +188,14 @@ export async function run(): Promise<void> {
 
     options.ignoreReturnCode = true;
 
-    // The snapshot core compares against the baseline; it becomes the next baseline on the default branch.
-    const snapshotPath = fixturePath ? 'new.json' : newPath || 'new.json';
+    // The snapshot core compares against the baseline; it becomes the next baseline on the default
+    // branch. A fixture run writes it under .budgetgate/, named by the measurement, so two steps in
+    // one job do not overwrite each other's (#65).
+    const snapshotPath = fixturePath ? `.budgetgate/snapshot-${scope}.json` : newPath || 'new.json';
+    if (fixturePath) {
+      fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+      core.info(`Core writes the measured snapshot to ${snapshotPath}.`);
+    }
     const args = coreArgs({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute });
 
     const exitCode = await exec.exec(binaryPath, args, options);
@@ -389,7 +396,7 @@ export async function run(): Promise<void> {
         }
       }
       if (shouldSaveBaseline(saveOn, baselineBranchList)) {
-        await saveBaseline(snapshotPath);
+        await saveBaseline(snapshotPath, scope);
         if (historyBranch && isDefaultBranchPush()) {
           try {
             await appendToHistory(token, historyBranch, snapshotPath);

@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { coreAsset, verifyChecksum } from '../src/core-release';
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockExec, mockDownloadTool, mockCacheFile } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockExec, mockDownloadTool, mockCacheFile, fixtureSnapshot } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   describe('binary-version', () => {
@@ -52,7 +52,7 @@ describe('soroban-budget-action', () => {
       expect(mockExec).toHaveBeenCalledWith('chmod', ['+x', cachedBinary]);
       expect(mockExec).toHaveBeenCalledWith(
         cachedBinary,
-        ['--baseline', 'base.json', '--fixture', 'fixture.json', '--rpc-url', 'https://rpc.example', '--output-json', 'new.json', '--commit-sha', 'headsha'],
+        ['--baseline', 'base.json', '--fixture', 'fixture.json', '--rpc-url', 'https://rpc.example', '--output-json', fixtureSnapshot(), '--commit-sha', 'headsha'],
         expect.any(Object)
       );
       expect(mockSetFailed).not.toHaveBeenCalled();
