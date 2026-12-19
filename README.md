@@ -78,6 +78,8 @@ jobs:
 | `binary-version` | No | — | Core release to download, for example `0.2.8`. Linux, macOS and Windows runners on x64 or arm64 with core releases after v0.2.1; Linux x64 only with v0.2.1 and earlier. |
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
+| `status-badge` | No | `false` | `true` adds an `img.shields.io` badge of the result under the report's title, with the result as its alt text. By default the report loads nothing from another site: the result is the first line of the comment, in words with a symbol (✅ Passing, ❌ Regression detected, ❌ Check failed with `execute`, ⚠️ Run failed), so it also shows in email notifications and to screen readers. Any value other than `true` or `false` fails the step. |
+| `require-baseline` | No | `false` | `true` fails the step when there is no real baseline to compare against (`baseline-source` `none` or `unusable`), after the report is posted, so a protected branch cannot pass without a comparison. Any value other than `true` or `false` fails the step. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
 
 ## Outputs
@@ -85,6 +87,53 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
+| `baseline-source` | Where the baseline came from: `file` (`baseline-path` as it is), `base-commit` (a committed `baseline-path`, read from the pull request's base commit), `release` (`baseline-release`), `cache` (cached for the base commit), `cache-other-commit` (the newest cached baseline of another commit; deltas include changes between the two), `none` (no baseline: every function is new) or `unusable` (one was found, but its `schema_version` is not `1.0` or `2.0`: every function is new). The report's note says the same. |
+| `baseline-commit` | The commit the baseline was measured at: the `commit_sha` it records, else the commit in its cache key. Empty when unknown. |
+| `baseline-generated-at`, `baseline-age-days` | When the baseline was measured (its `generated_at`) and how many whole days ago. Empty when it does not record a time. |
+| `snapshot-path` | Absolute path of the snapshot that was compared: the one measured from `fixture-path`, or the `new-path` file. Set as soon as core finishes, on a pass and on a regression, before the comment and the baseline are written, so a later failure leaves it set. Empty when core failed. |
+| `snapshot-commit`, `snapshot-network`, `snapshot-schema-version`, `snapshot-functions` | What that snapshot records: its `commit_sha`, its `network`, its `schema_version` and its number of functions. A field the snapshot does not have is empty; all are empty when core failed. |
+
+### Requiring a real comparison
+
+A report against no baseline passes, with every function new. To fail instead, for example on a release branch, set `require-baseline: true`; or act on the outputs yourself:
+
+```yaml
+    - name: Run Budget Gate
+      id: budget
+      uses: BudgetGate/soroban-budget-action@v0.2.4
+      with:
+        fixture-path: budget/fixture.json
+        binary-version: '0.2.8'
+    - name: Refuse a stale or missing baseline
+      if: steps.budget.outputs.baseline-source == 'none' || steps.budget.outputs.baseline-source == 'unusable' || steps.budget.outputs.baseline-source == 'cache-other-commit'
+      run: |
+        echo "::error::No baseline from the base commit (baseline-source ${{ steps.budget.outputs.baseline-source }})"
+        exit 1
+```
+
+### Using the snapshot in later steps
+
+The snapshot is the measured cost of every function at this commit. Give the Action step an `id` to read its outputs. Quote the path in shell steps: it can contain spaces, and it is a Windows path on Windows runners.
+
+Keep it as an artifact, for example to look at a pull request's numbers after the run:
+
+```yaml
+    - name: Run Budget Gate
+      id: budget
+      uses: BudgetGate/soroban-budget-action@v0.2.4
+      with:
+        fixture-path: budget/fixture.json
+        binary-version: '0.2.8'
+    - uses: actions/upload-artifact@v7
+      if: always() && steps.budget.outputs.snapshot-path != ''
+      with:
+        name: budget-snapshot-${{ steps.budget.outputs.snapshot-commit }}
+        path: ${{ steps.budget.outputs.snapshot-path }}
+```
+
+Compare two branches by hand: download the artifacts of two runs, say `main.json` and `feature.json`, and run core on them with `budget-core --baseline main.json --new feature.json`. It prints the same table as the comment and exits `1` on a regression.
+
+Open it in the [dashboard](https://budgetgate-dashboard.vercel.app/): it reads a single snapshot as well as a history, from a URL. Serve the downloaded file over `http://localhost` (for example `npx http-server --cors` in its folder) and enter that URL as the data source.
 
 ## Examples
 

@@ -44,7 +44,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('does not treat report text as a regression when core exits 0', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' || name === 'require-baseline' || name === 'status-badge' ? 'false' : name === 'working-directory' ? '' : 'default'));
 
     mockExec.mockImplementation(async (cmd, args, options) => {
       if (options && options.listeners && options.listeners.stdout) {
@@ -60,7 +60,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('reports a regression when core exits 1 and comments on the PR', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' || name === 'require-baseline' || name === 'status-badge' ? 'false' : name === 'working-directory' ? '' : 'default'));
 
     mockExec.mockImplementation(async (cmd, args, options) => {
       if (options && options.listeners && options.listeners.stdout) {
@@ -72,14 +72,14 @@ describe('soroban-budget-action', () => {
     await run();
 
     expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
-    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Budget Gate: Regression detected'));
     expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
-      body: expect.stringContaining('Regression%20Detected'),
+      body: expect.stringContaining('**❌ Budget Gate: Regression detected**'),
     }));
   });
 
   it('fails with a failed-run comment, not a regression, when core cannot compare', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' || name === 'require-baseline' || name === 'status-badge' ? 'false' : name === 'working-directory' ? '' : 'default'));
 
     // Core exits 2 on usage and runtime errors, with the reason on stderr and nothing on stdout.
     mockExec.mockImplementation(async (cmd, args, options) => {
@@ -93,7 +93,7 @@ describe('soroban-budget-action', () => {
 
     expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'false');
     expect(mockSetFailed).toHaveBeenCalledWith(
-      'soroban-budget-core failed with exit code 2: Error opening baseline: open default: no such file or directory'
+      'Budget Gate: Run failed: soroban-budget-core did not produce a report. soroban-budget-core failed with exit code 2: Error opening baseline: open default: no such file or directory'
     );
     expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
       issue_number: 123,
@@ -108,13 +108,13 @@ describe('soroban-budget-action', () => {
   });
 
   it('treats any other exit code as a failure, not a regression', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' || name === 'require-baseline' || name === 'status-badge' ? 'false' : name === 'working-directory' ? '' : 'default'));
     mockExec.mockResolvedValue(127);
 
     await run();
 
     expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'false');
-    expect(mockSetFailed).toHaveBeenCalledWith('soroban-budget-core failed with exit code 127: no error output');
+    expect(mockSetFailed).toHaveBeenCalledWith('Budget Gate: Run failed: soroban-budget-core did not produce a report. soroban-budget-core failed with exit code 127: no error output');
     expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
       body: expect.stringContaining('exited with code 127'),
     }));
@@ -122,7 +122,7 @@ describe('soroban-budget-action', () => {
 
   it('catches and reports thrown errors', async () => {
     const errorMsg = 'Failed to execute binary';
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' || name === 'require-baseline' || name === 'status-badge' ? 'false' : name === 'working-directory' ? '' : 'default'));
     mockExec.mockRejectedValue(new Error(errorMsg));
 
     await run();
@@ -131,7 +131,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('fails when something other than an Error is thrown', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : 'default'));
+    mockGetInput.mockImplementation((name: string) => (name === 'execute' || name === 'require-baseline' || name === 'status-badge' ? 'false' : name === 'working-directory' ? '' : 'default'));
     mockExec.mockRejectedValue('spawn budget-core ENOENT');
 
     await run();
@@ -305,7 +305,7 @@ describe('soroban-budget-action', () => {
 
       expect(octokit.rest.repos.getCollaboratorPermissionLevel).not.toHaveBeenCalled();
       expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
-      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Budget Gate: Regression detected'));
     });
 
     it('does not accept a regression when a reader adds the override label', async () => {
@@ -320,7 +320,7 @@ describe('soroban-budget-action', () => {
 
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not accepting the regression'));
       expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
-      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Budget Gate: Regression detected'));
     });
   });
 });

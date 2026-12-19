@@ -143,3 +143,20 @@ jobs:
         check regression "$REGRESSION" "failure true"
         check error "$ERROR" "failure false"
         exit $status
+
+    # snapshot-path (#112) is a native absolute path a later step can open on every OS, and is
+    # empty when core failed.
+    - name: Check the snapshot outputs
+      shell: bash
+      env:
+        PASS_SNAPSHOT: ${{ steps.pass.outputs.snapshot-path }}
+        PASS_VERSION: ${{ steps.pass.outputs.snapshot-schema-version }}
+        ERROR_SNAPSHOT: ${{ steps.error.outputs.snapshot-path }}
+      run: |
+        node -e '
+          const fs = require("fs"), path = require("path");
+          const file = process.env.PASS_SNAPSHOT;
+          if (!path.isAbsolute(file) || JSON.parse(fs.readFileSync(file, "utf8")).schema_version !== process.env.PASS_VERSION) throw new Error(`snapshot-path ${file} is not the snapshot`);
+          if (process.env.ERROR_SNAPSHOT !== "") throw new Error("snapshot-path is set after core failed");
+          console.log(`snapshot-path ${file}: schema ${process.env.PASS_VERSION}`);
+        '

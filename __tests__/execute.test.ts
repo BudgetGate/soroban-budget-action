@@ -63,10 +63,10 @@ describe('soroban-budget-action', () => {
       await run();
 
       const body = mockCreateComment.mock.calls[0][0].body;
-      expect(body).toContain('BudgetGate-Check%20Failed-red');
+      expect(body).toContain('**❌ Budget Gate: Check failed**: a function costs more than the baseline allows, or a call failed when executed on the network.');
       expect(body).toContain('| transfer | ❌ FAILED: Trapped |');
       expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
-      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('or a call failed when executed'));
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Budget Gate: Check failed: a function costs more than the baseline allows, or a call failed when executed on the network.'));
     });
 
     it('keeps the regression wording when execute is off', async () => {
@@ -75,7 +75,7 @@ describe('soroban-budget-action', () => {
 
       await run();
 
-      expect(mockCreateComment.mock.calls[0][0].body).toContain('BudgetGate-Regression%20Detected-red');
+      expect(mockCreateComment.mock.calls[0][0].body).toContain('**❌ Budget Gate: Regression detected**');
     });
   });
 
