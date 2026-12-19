@@ -41,7 +41,6 @@ export async function downloadCore(
     core.info(`Resolved latest core release: v${version}`);
   }
   const asset = coreAsset(os.platform(), os.arch());
-  core.info(`Downloading soroban-budget-core v${version} (${asset})...`);
   const release = `${CORE_RELEASES}/v${version}`;
   // SHA256SUMS lists every binary in the release, so an older release without this platform's
   // binary fails here with a clear message instead of a 404.
@@ -70,6 +69,7 @@ export async function downloadCore(
     }
   }
 
+  core.info(`Downloading soroban-budget-core v${version} (${asset})...`);
   const downloadPath = await tc.downloadTool(`${release}/${asset}`);
   verifyChecksum(downloadPath, sums, asset);
   core.info(`Checksum of ${asset} matches the release's SHA256SUMS.`);

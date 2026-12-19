@@ -138,7 +138,3 @@ export function renderTrendSvg(snapshots: unknown[]): string {
 </svg>`;
 }
 
-// Aliases.
-export const trendSvg = renderTrendSvg;
-export const buildTrendSvg = renderTrendSvg;
-export default renderTrendSvg;
