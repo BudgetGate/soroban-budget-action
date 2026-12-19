@@ -79,6 +79,7 @@ jobs:
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `stale-fixture-note` | No | `true` | On a pull request that changes `.rs` files while the committed `fixture-path` is unchanged, the report notes that the new code was probably not measured, with a link to measuring each commit's code. A fixture written during the job (not tracked by git) never causes the note. If the changed files cannot be listed, the check is skipped with a log line. The result never changes. `false` turns it off. |
+| `benchmark-path` | No | — (off) | Writes the measurements to this file for benchmark tracking tools: a JSON list with one `{ "name": "<function> - <metric>", "unit": ..., "value": ... }` for each function and metric (CPU instructions, memory, read and write bytes, read and write entries), where smaller is better. A value core did not report is left out, never written as zero. Written when core exits `0` or `1`; the snapshot itself does not change. See [`examples/benchmark-tracking.yml`](examples/benchmark-tracking.yml) for github-action-benchmark (`tool: customSmallerIsBetter`). |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
 
 ## Outputs
@@ -86,6 +87,7 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
+| `benchmark-path` | Absolute path of the file written for `benchmark-path`. Empty when the input is off, when core could not compare, or when the snapshot could not be read (a warning). |
 
 ## Examples
 

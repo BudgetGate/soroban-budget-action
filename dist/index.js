@@ -49007,6 +49007,107 @@ async function resolveReleaseBaseline(token, selector) {
 
 /***/ },
 
+/***/ 46800
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.BENCHMARK_METRICS = void 0;
+exports.benchmarkEntries = benchmarkEntries;
+exports.writeBenchmark = writeBenchmark;
+const core = __importStar(__nccwpck_require__(37484));
+const fs = __importStar(__nccwpck_require__(79896));
+const path = __importStar(__nccwpck_require__(16928));
+// Core's measurements in the format general benchmark tools read (#214): a JSON list of
+// { name, unit, value } where a smaller value is better. github-action-benchmark calls this format
+// customSmallerIsBetter. The snapshot itself does not change.
+// The metrics of a core snapshot (schema 1.0 and 2.0), in the order they are written.
+// pct_of_network_cap is left out: it is derived from these and the network's limits.
+exports.BENCHMARK_METRICS = [
+    { key: 'cpu_instructions', label: 'CPU instructions', unit: 'instructions' },
+    { key: 'memory_bytes', label: 'memory', unit: 'bytes' },
+    { key: 'read_bytes', label: 'read bytes', unit: 'bytes' },
+    { key: 'write_bytes', label: 'write bytes', unit: 'bytes' },
+    { key: 'read_entries', label: 'read entries', unit: 'entries' },
+    { key: 'write_entries', label: 'write entries', unit: 'entries' },
+];
+// benchmarkEntries returns one entry for each function and metric that core reported. A value core
+// did not report (missing or null) is left out, never written as zero.
+function benchmarkEntries(snapshot) {
+    const functions = typeof snapshot === 'object' && snapshot !== null ? snapshot.functions : undefined;
+    if (!Array.isArray(functions)) {
+        throw new Error('the snapshot has no "functions" list');
+    }
+    const entries = [];
+    for (const fn of functions) {
+        if (typeof fn !== 'object' || fn === null)
+            continue;
+        const record = fn;
+        if (typeof record.name !== 'string' || !record.name)
+            continue;
+        for (const metric of exports.BENCHMARK_METRICS) {
+            const value = record[metric.key];
+            if (typeof value === 'number' && Number.isFinite(value)) {
+                entries.push({ name: `${record.name} - ${metric.label}`, unit: metric.unit, value });
+            }
+        }
+    }
+    return entries;
+}
+// writeBenchmark reads the snapshot core wrote and writes the benchmark file, then sets the
+// benchmark-path output. A snapshot that cannot be read is a warning and leaves the output empty.
+function writeBenchmark(snapshotPath, outputPath) {
+    try {
+        const entries = benchmarkEntries(JSON.parse(fs.readFileSync(snapshotPath, 'utf8')));
+        const file = path.resolve(outputPath);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${JSON.stringify(entries, null, 2)}\n`);
+        core.info(`Wrote ${entries.length} benchmark entries to ${file}.`);
+        core.setOutput('benchmark-path', file);
+    }
+    catch (e) {
+        core.setOutput('benchmark-path', '');
+        core.warning(`Could not write the benchmark file ${outputPath}: ${e instanceof Error ? e.message : e}`);
+    }
+}
+
+
+/***/ },
+
 /***/ 62246
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -49698,6 +49799,7 @@ const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
 const stale_fixture_1 = __nccwpck_require__(50018);
+const benchmark_1 = __nccwpck_require__(46800);
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text) {
     try {
@@ -49784,6 +49886,7 @@ async function run() {
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const benchmarkPath = core.getInput('benchmark-path').trim();
         const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
@@ -49887,6 +49990,10 @@ async function run() {
             core.info(errorOutput.trim());
         }
         const hasRegression = exitCode === 1;
+        // Core wrote the snapshot when it exited 0 or 1; it is read, never changed.
+        if (benchmarkPath) {
+            (0, benchmark_1.writeBenchmark)(snapshotPath, benchmarkPath);
+        }
         core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
         // With execute, exit 1 can also mean a call failed on the network; the report says which.
         const failedBadge = execute ? 'Check%20Failed' : 'Regression%20Detected';

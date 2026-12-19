@@ -10,6 +10,7 @@ import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
 import { staleFixtureNote } from './stale-fixture';
+import { writeBenchmark } from './benchmark';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -101,6 +102,7 @@ export async function run(): Promise<void> {
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const benchmarkPath = core.getInput('benchmark-path').trim();
     const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
@@ -211,6 +213,10 @@ export async function run(): Promise<void> {
     }
 
     const hasRegression = exitCode === 1;
+    // Core wrote the snapshot when it exited 0 or 1; it is read, never changed.
+    if (benchmarkPath) {
+      writeBenchmark(snapshotPath, benchmarkPath);
+    }
     core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
 
     // With execute, exit 1 can also mean a call failed on the network; the report says which.

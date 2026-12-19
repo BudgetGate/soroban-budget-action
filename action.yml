@@ -35,6 +35,10 @@ inputs:
     description: 'On a pull request that changes Rust files while a committed fixture-path is unchanged, add a note that the new code was probably not measured. false turns it off. The result never changes'
     required: false
     default: 'true'
+  benchmark-path:
+    description: 'Write the measurements to this file as a JSON list of {name, unit, value}, smaller is better (the customSmallerIsBetter format of github-action-benchmark). Values core did not report are left out. Off when empty'
+    required: false
+    default: ''
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
@@ -71,6 +75,8 @@ inputs:
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  benchmark-path:
+    description: 'Absolute path of the file benchmark-path wrote; empty when the input is off or core could not compare'
 
 runs:
   using: 'node24'
