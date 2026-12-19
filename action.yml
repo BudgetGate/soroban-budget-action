@@ -67,6 +67,16 @@ inputs:
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  snapshot-path:
+    description: 'Absolute path of the snapshot that was compared (measured from fixture-path, or new-path); empty when core failed'
+  snapshot-commit:
+    description: 'commit_sha recorded in that snapshot; empty when it has none or core failed'
+  snapshot-network:
+    description: 'network recorded in that snapshot (testnet, mainnet, futurenet or a passphrase); empty when it has none or core failed'
+  snapshot-schema-version:
+    description: 'schema_version of that snapshot; empty when core failed'
+  snapshot-functions:
+    description: 'Number of functions in that snapshot; empty when core failed'
 
 runs:
   using: 'node24'

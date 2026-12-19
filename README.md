@@ -85,6 +85,32 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
+| `snapshot-path` | Absolute path of the snapshot that was compared: the one measured from `fixture-path`, or the `new-path` file. Set as soon as core finishes, on a pass and on a regression, before the comment and the baseline are written, so a later failure leaves it set. Empty when core failed. |
+| `snapshot-commit`, `snapshot-network`, `snapshot-schema-version`, `snapshot-functions` | What that snapshot records: its `commit_sha`, its `network`, its `schema_version` and its number of functions. A field the snapshot does not have is empty; all are empty when core failed. |
+
+### Using the snapshot in later steps
+
+The snapshot is the measured cost of every function at this commit. Give the Action step an `id` to read its outputs. Quote the path in shell steps: it can contain spaces, and it is a Windows path on Windows runners.
+
+Keep it as an artifact, for example to look at a pull request's numbers after the run:
+
+```yaml
+    - name: Run Budget Gate
+      id: budget
+      uses: BudgetGate/soroban-budget-action@v0.2.4
+      with:
+        fixture-path: budget/fixture.json
+        binary-version: '0.2.8'
+    - uses: actions/upload-artifact@v7
+      if: always() && steps.budget.outputs.snapshot-path != ''
+      with:
+        name: budget-snapshot-${{ steps.budget.outputs.snapshot-commit }}
+        path: ${{ steps.budget.outputs.snapshot-path }}
+```
+
+Compare two branches by hand: download the artifacts of two runs, say `main.json` and `feature.json`, and run core on them with `budget-core --baseline main.json --new feature.json`. It prints the same table as the comment and exits `1` on a regression.
+
+Open it in the [dashboard](https://budgetgate-dashboard.vercel.app/): it reads a single snapshot as well as a history, from a URL. Serve the downloaded file over `http://localhost` (for example `npx http-server --cors` in its folder) and enter that URL as the data source.
 
 ## Examples
 

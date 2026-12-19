@@ -49697,6 +49697,7 @@ const committed_files_1 = __nccwpck_require__(39679);
 const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
+const snapshot_output_1 = __nccwpck_require__(95761);
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text) {
     try {
@@ -49868,6 +49869,7 @@ async function run() {
         // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
         if (exitCode !== 0 && exitCode !== 1) {
             core.setOutput('regression_detected', 'false');
+            (0, snapshot_output_1.setSnapshotOutputs)();
             const detail = errorOutput.trim() || 'no error output';
             core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
@@ -49881,6 +49883,9 @@ async function run() {
             }
             return;
         }
+        // Set before anything else can fail, so a later step gets the snapshot even when commenting or
+        // saving fails below; core has finished writing it.
+        (0, snapshot_output_1.setSnapshotOutputs)(snapshotPath);
         if (errorOutput.trim()) {
             core.info(errorOutput.trim());
         }
@@ -50092,6 +50097,89 @@ async function run() {
     catch (error) {
         // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
         core.setFailed(error instanceof Error ? error.message : String(error));
+    }
+}
+
+
+/***/ },
+
+/***/ 95761
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.SNAPSHOT_OUTPUTS = void 0;
+exports.snapshotFacts = snapshotFacts;
+exports.setSnapshotOutputs = setSnapshotOutputs;
+const core = __importStar(__nccwpck_require__(37484));
+const fs = __importStar(__nccwpck_require__(79896));
+const path = __importStar(__nccwpck_require__(16928));
+// The snapshot outputs (#112), in the order action.yml lists them.
+exports.SNAPSHOT_OUTPUTS = ['snapshot-path', 'snapshot-commit', 'snapshot-network', 'snapshot-schema-version', 'snapshot-functions'];
+// snapshotFacts reads what a later step needs to know about a snapshot without opening it. A
+// field the file does not have, or a file that is not a snapshot, gives empty strings: core has
+// already read it by then, so this never fails the run.
+function snapshotFacts(file) {
+    const facts = { 'snapshot-path': path.resolve(file), 'snapshot-commit': '', 'snapshot-network': '', 'snapshot-schema-version': '', 'snapshot-functions': '' };
+    try {
+        const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (typeof data !== 'object' || data === null || Array.isArray(data))
+            return facts;
+        const { commit_sha: commit, network, schema_version: version, functions } = data;
+        if (typeof commit === 'string')
+            facts['snapshot-commit'] = commit;
+        if (typeof network === 'string')
+            facts['snapshot-network'] = network;
+        if (typeof version === 'string')
+            facts['snapshot-schema-version'] = version;
+        if (Array.isArray(functions))
+            facts['snapshot-functions'] = String(functions.length);
+    }
+    catch {
+        // Unreadable or not JSON: only the path is known.
+    }
+    return facts;
+}
+// setSnapshotOutputs sets the snapshot outputs; with no file (core failed) every one is empty,
+// so a later step never picks up a snapshot from an earlier run.
+function setSnapshotOutputs(file) {
+    const facts = file ? snapshotFacts(file) : undefined;
+    for (const name of exports.SNAPSHOT_OUTPUTS) {
+        core.setOutput(name, facts ? facts[name] : '');
     }
 }
 

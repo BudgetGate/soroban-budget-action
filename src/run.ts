@@ -9,6 +9,7 @@ import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
+import { setSnapshotOutputs } from './snapshot-output';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -192,6 +193,7 @@ export async function run(): Promise<void> {
     // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
     if (exitCode !== 0 && exitCode !== 1) {
       core.setOutput('regression_detected', 'false');
+      setSnapshotOutputs();
       const detail = errorOutput.trim() || 'no error output';
       core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
@@ -204,6 +206,9 @@ export async function run(): Promise<void> {
       }
       return;
     }
+    // Set before anything else can fail, so a later step gets the snapshot even when commenting or
+    // saving fails below; core has finished writing it.
+    setSnapshotOutputs(snapshotPath);
     if (errorOutput.trim()) {
       core.info(errorOutput.trim());
     }

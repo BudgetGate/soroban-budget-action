@@ -4,6 +4,9 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+- Outputs `snapshot-path` (absolute path of the compared snapshot), `snapshot-commit`, `snapshot-network`, `snapshot-schema-version` and `snapshot-functions`, set as soon as core finishes and empty when it failed (#112).
+
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 
