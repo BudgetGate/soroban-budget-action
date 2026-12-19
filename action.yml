@@ -92,6 +92,14 @@ inputs:
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  result:
+    description: 'pass, regression or error: what decided the step. Set on every run, including invalid inputs. With execute, regression also covers a call that failed on the network'
+  functions_measured:
+    description: 'Number of functions in the compared snapshot; empty when core failed before writing it'
+  baseline_found:
+    description: 'Boolean string false when no baseline was found and every function was compared against an empty one; empty when the run failed before looking'
+  regression_accepted:
+    description: 'Boolean string true when a regression was accepted with override-label (result is then pass)'
 
 runs:
   using: 'node24'

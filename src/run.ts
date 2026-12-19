@@ -69,6 +69,17 @@ export function parseBooleanInput(name: string, value: string): boolean {
   throw new Error(`${name} must be true or false, not ${JSON.stringify(value)}`);
 }
 
+// countFunctions returns the number of functions in the snapshot core compared, or undefined when
+// the file is missing or is not a snapshot.
+export function countFunctions(snapshotPath: string): number | undefined {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as { functions?: unknown };
+    return Array.isArray(parsed.functions) ? parsed.functions.length : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // thresholdNote is the line above the report that lists the thresholds the workflow set, so a
 // reviewer can see why a change passed or failed. Empty when none was set.
 export function thresholdNote(thresholds: Array<[string, string]>, failOnCapWarning: boolean): string {
@@ -166,6 +177,8 @@ export async function run(): Promise<void> {
     }
 
     const baseline = await resolveBaseline(baselinePath, token, releaseBaseline);
+    // Known for certain once the baseline is resolved, so it is set on every path from here (#110).
+    core.setOutput('baseline_found', String(!baseline.empty));
     // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
     try {
       const raw = fs.readFileSync(baseline.path, 'utf8');
@@ -211,6 +224,7 @@ export async function run(): Promise<void> {
     // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
     if (exitCode !== 0 && exitCode !== 1) {
       core.setOutput('regression_detected', 'false');
+      core.setOutput('result', 'error');
       const detail = errorOutput.trim() || 'no error output';
       core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
@@ -228,6 +242,10 @@ export async function run(): Promise<void> {
     }
 
     const hasRegression = exitCode === 1;
+    const measured = countFunctions(snapshotPath);
+    if (measured !== undefined) {
+      core.setOutput('functions_measured', String(measured));
+    }
     core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
 
     // With execute, exit 1 can also mean a call failed on the network; the report says which.
@@ -412,6 +430,9 @@ export async function run(): Promise<void> {
 
     const regressionFailed = hasRegression && !acceptedOverride;
     core.setOutput('regression_detected', regressionFailed.toString());
+    // An accepted regression passes the step, so its result is pass; regression_accepted says why.
+    core.setOutput('result', regressionFailed ? 'regression' : 'pass');
+    core.setOutput('regression_accepted', String(hasRegression && acceptedOverride));
 
     if (regressionFailed) {
       core.setFailed(execute
@@ -420,6 +441,8 @@ export async function run(): Promise<void> {
     }
 
   } catch (error) {
+    // Invalid inputs and any other failure before or after core ran: the result is still set.
+    core.setOutput('result', 'error');
     // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
     core.setFailed(error instanceof Error ? error.message : String(error));
   }

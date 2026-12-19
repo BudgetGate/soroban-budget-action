@@ -113,7 +113,37 @@ jobs:
 
 | Output | Description |
 |--------|-------------|
-| `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
+| `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed: use `result` to tell the two apart. |
+| `result` | `pass`, `regression` or `error`: what decided the step. Set on every run, including invalid inputs and core failures. `regression` means core exited `1`: with `execute`, a call that failed on the network gives the same exit code, so the report says which. |
+| `functions_measured` | Number of functions in the snapshot core compared, for example `"3"`. Empty when core failed before writing it. |
+| `baseline_found` | `"false"` when no baseline was found and everything was compared against an empty one (every function is new), otherwise `"true"`. Empty when the run failed before looking. |
+| `regression_accepted` | `"true"` when a regression was accepted with `override-label`; `result` is then `pass`. |
+
+Outputs are a stable interface: a name or value listed here is not renamed or removed in a patch or minor release. A change is made by adding a new output, listing the old one as deprecated in the CHANGELOG, and removing it no earlier than the next major release. [`examples/use-result.yml`](examples/use-result.yml) reads `result` in a later job:
+
+```yaml
+jobs:
+  budget:
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.budget.outputs.result }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: budget
+        continue-on-error: true
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/fixture.json
+          binary-version: '0.2.8'
+  decide:
+    needs: budget
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.budget.outputs.result == 'error'
+        run: echo "::error::Budget Gate could not measure; this is not a cost regression." && exit 1
+      - if: needs.budget.outputs.result == 'regression'
+        run: echo "::error::Resource costs regressed." && exit 1
+```
 
 ## Examples
 

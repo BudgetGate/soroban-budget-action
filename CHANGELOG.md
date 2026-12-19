@@ -6,6 +6,7 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ### Added
 - Threshold inputs `max-delta-pct`, `cap-warning-pct`, `fail-on-cap-warning` and `max-cpu-increase`, `max-read-bytes-increase`, `max-write-bytes-increase`, `max-read-entries-increase`, `max-write-entries-increase`, passed to core as the flags of the same name in both modes. Empty passes nothing, so core's defaults apply; the PR comment lists the thresholds that were set (#62).
+- Outputs `result` (`pass`, `regression` or `error`, set on every run including invalid inputs), `functions_measured`, `baseline_found` and `regression_accepted`. `regression_detected` is unchanged. Output names and values are now documented as stable, with the rule for changing them, and `examples/use-result.yml` reads `result` in a second job (#110).
 
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
