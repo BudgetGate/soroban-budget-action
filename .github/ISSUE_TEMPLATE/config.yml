@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Help (Discussions)
+    url: https://github.com/BudgetGate/soroban-budget-action/discussions
+    about: Ask usage questions or get help setting up workflows.
+  - name: Security Vulnerability
+    url: https://github.com/BudgetGate/soroban-budget-action/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Troubleshooting Docs
+    url: https://github.com/BudgetGate/docs
+    about: Check common setup and configuration issues first.

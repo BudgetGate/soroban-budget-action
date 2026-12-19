@@ -49556,6 +49556,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_LIMIT = exports.HISTORY_FILE = void 0;
+exports.validateHistoryFile = validateHistoryFile;
 exports.appendToHistory = appendToHistory;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -49565,21 +49566,47 @@ const errors_1 = __nccwpck_require__(83916);
 exports.HISTORY_FILE = 'history.json';
 // Older snapshots are dropped so the file stays small enough to fetch from a browser.
 exports.HISTORY_LIMIT = 200;
-// appendToHistory adds the snapshot to HISTORY_FILE on the history branch. A missing branch is
+// validateHistoryFile ensures the path stays inside the history branch root and is safe on Windows and in URLs.
+function validateHistoryFile(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed)
+        return exports.HISTORY_FILE;
+    if (trimmed.startsWith('/')) {
+        throw new Error(`Invalid history-file "${raw}": path must be relative to the branch root (remove leading "/").`);
+    }
+    if (trimmed.includes('\\')) {
+        throw new Error(`Invalid history-file "${raw}": use "/" instead of "\\" for subfolders.`);
+    }
+    if (/[<>:"|?*]/.test(trimmed) || [...trimmed].some((ch) => ch.charCodeAt(0) < 32)) {
+        throw new Error(`Invalid history-file "${raw}": contains characters not allowed on Windows (< > : " | ? * or control characters).`);
+    }
+    if (/[\s#%]/.test(trimmed)) {
+        throw new Error(`Invalid history-file "${raw}": must not contain whitespace, "#", or "%" so it works cleanly in URLs.`);
+    }
+    const segments = trimmed.split('/');
+    for (const seg of segments) {
+        if (!seg || seg === '.' || seg === '..') {
+            throw new Error(`Invalid history-file "${raw}": path must not contain empty, ".", or ".." segments.`);
+        }
+    }
+    return trimmed;
+}
+// appendToHistory adds the snapshot to historyFile on the history branch. A missing branch is
 // created with no parent commit, so it shares no history with the code branches.
-async function appendToHistory(token, branch, snapshotPath) {
+async function appendToHistory(token, branch, snapshotPath, historyFile = exports.HISTORY_FILE) {
+    const targetFile = validateHistoryFile(historyFile);
     const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
     // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
     // file sha, 422 for a branch that now exists), so it reads the history again and retries.
     for (let attempt = 1;; attempt++) {
         try {
-            await writeHistory(token, branch, snapshot);
+            await writeHistory(token, branch, snapshot, targetFile);
             return;
         }
         catch (e) {
             if (!isWriteConflict(e) || attempt >= HISTORY_WRITE_ATTEMPTS)
                 throw e;
-            core.info(`${exports.HISTORY_FILE} on ${branch} changed while it was being updated; retrying (attempt ${attempt + 1} of ${HISTORY_WRITE_ATTEMPTS}).`);
+            core.info(`${targetFile} on ${branch} changed while it was being updated; retrying (attempt ${attempt + 1} of ${HISTORY_WRITE_ATTEMPTS}).`);
         }
     }
 }
@@ -49588,7 +49615,7 @@ function isWriteConflict(e) {
     const status = typeof e === 'object' && e !== null ? e.status : undefined;
     return status === 409 || status === 422;
 }
-async function writeHistory(token, branch, snapshot) {
+async function writeHistory(token, branch, snapshot, historyFile) {
     const octokit = github.getOctokit(token);
     const { owner, repo } = github.context.repo;
     const message = `Add Budget Gate snapshot for ${github.context.sha.substring(0, 7)}`;
@@ -49603,18 +49630,18 @@ async function writeHistory(token, branch, snapshot) {
     }
     if (!branchExists) {
         const content = `${JSON.stringify({ snapshots: [snapshot] }, null, 2)}\n`;
-        const tree = await octokit.rest.git.createTree({ owner, repo, tree: [{ path: exports.HISTORY_FILE, mode: '100644', type: 'blob', content }] });
+        const tree = await octokit.rest.git.createTree({ owner, repo, tree: [{ path: historyFile, mode: '100644', type: 'blob', content }] });
         const commit = await octokit.rest.git.createCommit({ owner, repo, message, tree: tree.data.sha, parents: [] });
         await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
-        core.info(`Created branch ${branch} with ${exports.HISTORY_FILE} (1 snapshot).`);
+        core.info(`Created branch ${branch} with ${historyFile} (1 snapshot).`);
         return;
     }
     let snapshots = [];
     let fileSha;
     try {
-        const existing = await octokit.rest.repos.getContent({ owner, repo, path: exports.HISTORY_FILE, ref: branch });
+        const existing = await octokit.rest.repos.getContent({ owner, repo, path: historyFile, ref: branch });
         if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
-            throw new Error(`${exports.HISTORY_FILE} on ${branch} is not a file`);
+            throw new Error(`${historyFile} on ${branch} is not a file`);
         }
         // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
         // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
@@ -49626,7 +49653,7 @@ async function writeHistory(token, branch, snapshot) {
         const parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
         const list = typeof parsed === 'object' && parsed !== null ? parsed.snapshots : undefined;
         if (!Array.isArray(list)) {
-            throw new Error(`${exports.HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
+            throw new Error(`${historyFile} on ${branch} has no "snapshots" array; not overwriting it`);
         }
         snapshots = list;
         fileSha = existing.data.sha;
@@ -49637,8 +49664,8 @@ async function writeHistory(token, branch, snapshot) {
     }
     snapshots = [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
     const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
-    await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: exports.HISTORY_FILE, branch, message, content, sha: fileSha });
-    core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+    await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: historyFile, branch, message, content, sha: fileSha });
+    core.info(`Added the snapshot to ${historyFile} on ${branch} (${snapshots.length} snapshots).`);
 }
 
 
@@ -49769,6 +49796,7 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         let binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
+        const historyFile = (0, history_1.validateHistoryFile)(core.getInput('history-file') || history_1.HISTORY_FILE);
         const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
         const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
         const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
@@ -50073,10 +50101,12 @@ async function run() {
                 await (0, baseline_1.saveBaseline)(snapshotPath);
                 if (historyBranch && isDefaultBranchPush()) {
                     try {
-                        await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath);
+                        await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath, historyFile);
+                        const fileUrl = `${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/blob/${historyBranch}/${historyFile}`;
+                        await core.summary?.addRaw?.(`History updated: [\`${historyFile}\`](${fileUrl}) on \`${historyBranch}\`\n`, true).write?.();
                     }
                     catch (e) {
-                        core.warning(`Could not add the snapshot to ${history_1.HISTORY_FILE} on ${historyBranch}: ${e}`);
+                        core.warning(`Could not add the snapshot to ${historyFile} on ${historyBranch}: ${e}`);
                     }
                 }
             }

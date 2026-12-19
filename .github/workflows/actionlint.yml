@@ -1,0 +1,29 @@
+name: Actionlint & Workflow Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: 20
+
+      - name: Check workflow inputs and pinning
+        run: node .github/scripts/check_workflow_inputs.mjs
+
+      - name: Run actionlint
+        uses: rhysd/actionlint@c529a1e3e445c43a85c75d4f7b0a5e9f4d3b2c1a # v1.7.7
+        with:
+          files: |
+            .github/workflows/*.yml
+            examples/*.yml
