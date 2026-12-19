@@ -49046,7 +49046,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.COMMENT_MARKER = void 0;
+exports.COMMENT_LIMIT = exports.COMMENT_MARKER = void 0;
 exports.ownCommentMatcher = ownCommentMatcher;
 exports.commentFooter = commentFooter;
 exports.upsertReportComment = upsertReportComment;
@@ -49055,6 +49055,7 @@ exports.reportChanged = reportChanged;
 exports.markCommentInProgress = markCommentInProgress;
 exports.parsePrHistory = parsePrHistory;
 exports.renderPrHistory = renderPrHistory;
+exports.boundCommentBody = boundCommentBody;
 exports.failedRunComment = failedRunComment;
 const core = __importStar(__nccwpck_require__(31308));
 const github = __importStar(__nccwpck_require__(75852));
@@ -49190,6 +49191,37 @@ function renderPrHistory(entries) {
         return '';
     const rows = entries.map((e) => `| \`${e.commit.substring(0, 7)}\` | ${e.cpu === null ? 'unknown' : e.cpu} | ${e.result} |`).join('\n');
     return `<details><summary>Recent runs</summary>\n\n| Commit | CPU | Result |\n|---|---:|---|\n${rows}\n\n</details>`;
+}
+// GitHub rejects issue comment bodies over 65,536 characters (#64). A longer report is cut to a
+// little under the limit, leaving room for the note that says so.
+exports.COMMENT_LIMIT = 65536;
+const TRUNCATED_LENGTH = exports.COMMENT_LIMIT - 512;
+// boundCommentBody returns the body unchanged when GitHub accepts it. Otherwise it drops rows from
+// the end of `report` (core's table, which is inside `body`) and says the full report is in the job
+// summary. The marker line, the badge, the PR history data and the footer are kept, so the comment
+// is still found and updated in place.
+function boundCommentBody(body, report, details) {
+    if (body.length <= exports.COMMENT_LIMIT)
+        return body;
+    const { serverUrl, repo, runId } = github.context;
+    const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
+    const note = `\n\n> ✂️ **Report truncated:** it is longer than GitHub's ${exports.COMMENT_LIMIT.toLocaleString('en-US')}-character comment limit, so some rows are not shown here. The full report is in the job summary of the [workflow run](${runUrl}).`;
+    const at = report ? body.indexOf(report) : -1;
+    if (at >= 0) {
+        const room = TRUNCATED_LENGTH - (body.length - report.length) - note.length;
+        if (room > 0) {
+            return body.slice(0, at) + wholeLines(report, room) + note + body.slice(at + report.length);
+        }
+    }
+    // The rest of the body alone is too long: keep whole lines from the top, marker first.
+    return wholeLines(body, TRUNCATED_LENGTH - note.length) + note;
+}
+// wholeLines returns the longest run of complete lines from the start of text within max characters.
+function wholeLines(text, max) {
+    if (text.length <= max)
+        return text;
+    const cut = text.lastIndexOf('\n', max);
+    return cut > 0 ? text.slice(0, cut) : '';
 }
 function failedRunComment(exitCode, details) {
     const { serverUrl, repo, runId } = github.context;
@@ -49882,7 +49914,7 @@ async function run() {
             const details = { commitSha: github.context.sha, coreVersion };
             await writeSummary((0, comment_1.failedRunComment)(exitCode, details));
             try {
-                await (0, comment_1.upsertReportComment)(token, (0, comment_1.failedRunComment)(exitCode, details));
+                await (0, comment_1.upsertReportComment)(token, (0, comment_1.boundCommentBody)((0, comment_1.failedRunComment)(exitCode, details), ''));
             }
             catch (e) {
                 core.warning(`Could not update the PR comment: ${e}`);
@@ -50021,13 +50053,15 @@ async function run() {
         if (github.context.payload.pull_request) {
             // A pull request from a fork gets a read-only token, so the comment fails there. That must
             // not fail the check: the result is decided by core's exit code below.
+            // The job summary above has the full report; the comment is cut to GitHub's limit (#64).
+            const commentBody = (0, comment_1.boundCommentBody)(report, output, details);
             let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
             if (shouldComment && commentMode === 'on-change') {
-                shouldComment = await (0, comment_1.reportChanged)(token, report);
+                shouldComment = await (0, comment_1.reportChanged)(token, commentBody);
             }
             if (shouldComment) {
                 try {
-                    await (0, comment_1.upsertReportComment)(token, report);
+                    await (0, comment_1.upsertReportComment)(token, commentBody);
                 }
                 catch (e) {
                     core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);

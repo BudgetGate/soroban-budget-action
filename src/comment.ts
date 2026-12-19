@@ -147,6 +147,38 @@ export function renderPrHistory(entries: PrHistoryEntry[]): string {
   return `<details><summary>Recent runs</summary>\n\n| Commit | CPU | Result |\n|---|---:|---|\n${rows}\n\n</details>`;
 }
 
+// GitHub rejects issue comment bodies over 65,536 characters (#64). A longer report is cut to a
+// little under the limit, leaving room for the note that says so.
+export const COMMENT_LIMIT = 65536;
+const TRUNCATED_LENGTH = COMMENT_LIMIT - 512;
+
+// boundCommentBody returns the body unchanged when GitHub accepts it. Otherwise it drops rows from
+// the end of `report` (core's table, which is inside `body`) and says the full report is in the job
+// summary. The marker line, the badge, the PR history data and the footer are kept, so the comment
+// is still found and updated in place.
+export function boundCommentBody(body: string, report: string, details?: CommentDetails): string {
+  if (body.length <= COMMENT_LIMIT) return body;
+  const { serverUrl, repo, runId } = github.context;
+  const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
+  const note = `\n\n> ✂️ **Report truncated:** it is longer than GitHub's ${COMMENT_LIMIT.toLocaleString('en-US')}-character comment limit, so some rows are not shown here. The full report is in the job summary of the [workflow run](${runUrl}).`;
+  const at = report ? body.indexOf(report) : -1;
+  if (at >= 0) {
+    const room = TRUNCATED_LENGTH - (body.length - report.length) - note.length;
+    if (room > 0) {
+      return body.slice(0, at) + wholeLines(report, room) + note + body.slice(at + report.length);
+    }
+  }
+  // The rest of the body alone is too long: keep whole lines from the top, marker first.
+  return wholeLines(body, TRUNCATED_LENGTH - note.length) + note;
+}
+
+// wholeLines returns the longest run of complete lines from the start of text within max characters.
+function wholeLines(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.lastIndexOf('\n', max);
+  return cut > 0 ? text.slice(0, cut) : '';
+}
+
 export function failedRunComment(exitCode: number, details?: CommentDetails): string {
   const { serverUrl, repo, runId } = github.context;
   const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;

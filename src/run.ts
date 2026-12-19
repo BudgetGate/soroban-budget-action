@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
 import { resolveBaseline, saveBaseline } from './baseline';
-import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
+import { boundCommentBody, COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
@@ -206,7 +206,7 @@ export async function run(): Promise<void> {
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
       await writeSummary(failedRunComment(exitCode, details));
       try {
-        await upsertReportComment(token, failedRunComment(exitCode, details));
+        await upsertReportComment(token, boundCommentBody(failedRunComment(exitCode, details), ''));
       } catch (e) {
         core.warning(`Could not update the PR comment: ${e}`);
       }
@@ -337,13 +337,15 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
+      // The job summary above has the full report; the comment is cut to GitHub's limit (#64).
+      const commentBody = boundCommentBody(report, output, details);
       let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
-        shouldComment = await reportChanged(token, report);
+        shouldComment = await reportChanged(token, commentBody);
       }
       if (shouldComment) {
         try {
-          await upsertReportComment(token, report);
+          await upsertReportComment(token, commentBody);
         } catch (e) {
           core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
         }
