@@ -79,8 +79,21 @@ async function writeHistory(token: string, branch: string, snapshot: unknown): P
     if (!isNotFound(e)) throw e;
   }
 
-  snapshots = [...snapshots, snapshot].slice(-HISTORY_LIMIT);
+  // A re-run of a default-branch run measures the same commit again (#75). Its snapshot replaces
+  // the trailing entry for that commit, so one commit is never charted twice. Only the last entry is
+  // compared, and a snapshot without a commit (--new mode, schema 1.0) is always appended.
+  const sha = commitShaOf(snapshot);
+  const replaces = sha !== '' && snapshots.length > 0 && commitShaOf(snapshots[snapshots.length - 1]) === sha;
+  snapshots = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot].slice(-HISTORY_LIMIT);
   const content = Buffer.from(`${JSON.stringify({ snapshots }, null, 2)}\n`).toString('base64');
   await octokit.rest.repos.createOrUpdateFileContents({ owner, repo, path: HISTORY_FILE, branch, message, content, sha: fileSha });
-  core.info(`Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+  core.info(replaces
+    ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots).`
+    : `Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+}
+
+// commitShaOf reads a snapshot's top-level commit_sha, or '' when it has none.
+function commitShaOf(snapshot: unknown): string {
+  const sha = typeof snapshot === 'object' && snapshot !== null ? (snapshot as { commit_sha?: unknown }).commit_sha : undefined;
+  return typeof sha === 'string' ? sha : '';
 }
