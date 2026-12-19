@@ -18,6 +18,11 @@ A GitHub Action that runs [soroban-budget-core](https://github.com/BudgetGate/so
 
 > **Status:** early-stage. Not audited and not production-ready.
 
+- **What it does:** Simulates your Soroban fixture calls on each PR, compares CPU, memory, and fee costs against your baseline, comments the diff on the PR, and fails on regressions.
+- **What it does not do:** It does not build or deploy your contract for you (unless you add a build/deploy step), and it does not submit transactions on-chain unless `execute: 'true'` is set.
+- **Cost:** Free to run on GitHub-hosted runners using public Soroban testnet RPC (no paid RPC or external service required).
+- **Permissions:** `contents: read` (plus `contents: write` if using `history-branch` or saving baselines, and `pull-requests: write` for PR comments).
+
 ## Usage
 
 Short steps:
@@ -115,3 +120,29 @@ See [SECURITY.md](SECURITY.md).
 ## License
 
 [MIT](LICENSE)
+
+## Multiple contracts (`history-file`)
+
+Use `history-file` to keep a separate history file per contract on the same `history-branch`:
+
+```yaml
+- name: Budget Gate (token)
+  uses: BudgetGate/soroban-budget-action@v0.2.4
+  with:
+    fixture-path: contracts/token/fixture.json
+    baseline-path: contracts/token/baseline.json
+    history-branch: budgetgate-history
+    history-file: contracts/token/history.json
+
+- name: Budget Gate (vault)
+  uses: BudgetGate/soroban-budget-action@v0.2.4
+  with:
+    fixture-path: contracts/vault/fixture.json
+    baseline-path: contracts/vault/baseline.json
+    history-branch: budgetgate-history
+    history-file: contracts/vault/history.json
+```
+
+Open each contract's history in the dashboard by passing its path:
+- Token: `https://budgetgate-dashboard.vercel.app/?repo=<owner>/<repo>&branch=budgetgate-history&file=contracts/token/history.json`
+- Vault: `https://budgetgate-dashboard.vercel.app/?repo=<owner>/<repo>&branch=budgetgate-history&file=contracts/vault/history.json`

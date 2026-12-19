@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as fs from 'fs';
-import { HISTORY_FILE, HISTORY_LIMIT } from '../src/history';
+import { HISTORY_FILE, HISTORY_LIMIT, validateHistoryFile } from '../src/history';
 import { run } from '../src/run';
 import { mockGetInput, mockSetFailed, mockExec, mockPaginate } from './helpers/mocks';
 
@@ -171,6 +171,58 @@ describe('soroban-budget-action', () => {
       expect(repos.getBranch).not.toHaveBeenCalled();
       expect(git.createRef).not.toHaveBeenCalled();
       expect(repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+    });
+
+    it('writes to a custom history-file path in a subfolder', async () => {
+      mockGetInput.mockImplementation(inputs({ 'history-file': 'contracts/token/history.json' }));
+      repos.getContent.mockRejectedValue(notFound);
+
+      await run();
+
+      expect(repos.getContent).toHaveBeenCalledWith({
+        owner: 'test-owner',
+        repo: 'test-repo',
+        path: 'contracts/token/history.json',
+        ref: 'budgetgate-history',
+      });
+      expect(repos.createOrUpdateFileContents).toHaveBeenCalledWith(
+        expect.objectContaining({ path: 'contracts/token/history.json', branch: 'budgetgate-history' })
+      );
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('contracts/token/history.json'));
+    });
+
+    it('fails the step when history-file is invalid', async () => {
+      mockGetInput.mockImplementation(inputs({ 'history-file': '../escape.json' }));
+
+      await run();
+
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Invalid history-file'));
+    });
+  });
+
+  describe('validateHistoryFile', () => {
+    it.each([
+      ['', HISTORY_FILE],
+      ['  ', HISTORY_FILE],
+      ['history.json', 'history.json'],
+      ['contracts/token/history.json', 'contracts/token/history.json'],
+    ])('accepts %j -> %j', (input, expected) => {
+      expect(validateHistoryFile(input)).toBe(expected);
+    });
+
+    it.each([
+      '/abs/history.json',
+      '../escape.json',
+      'a/../../b.json',
+      './history.json',
+      'contracts\\token.json',
+      'bad:name.json',
+      'bad name.json',
+      'bad#name.json',
+      'a//b.json',
+      'dir/',
+    ])('rejects %j', (input) => {
+      expect(() => validateHistoryFile(input)).toThrow(/Invalid history-file/);
     });
   });
 });

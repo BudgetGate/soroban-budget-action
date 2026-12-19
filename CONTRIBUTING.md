@@ -70,3 +70,12 @@ Use `node scripts/run-local.mjs` to execute the Action against the committed
 defaults to `sample-events/pull_request.json`; pass `--push` to use the push
 event instead. Override inputs with `--input key=value`. No build step is
 required because the bundle is checked in.
+
+## Checking workflows and examples
+
+Run `actionlint` and the workflow input/pinning check locally before opening a PR:
+
+```bash
+actionlint .github/workflows/*.yml examples/*.yml
+node .github/scripts/check_workflow_inputs.mjs
+```

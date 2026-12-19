@@ -8,7 +8,7 @@ import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCo
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
-import { appendToHistory, HISTORY_FILE } from './history';
+import { appendToHistory, HISTORY_FILE, validateHistoryFile } from './history';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -86,6 +86,7 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
+    const historyFile = validateHistoryFile(core.getInput('history-file') || HISTORY_FILE);
     const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
     const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
     const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
@@ -382,9 +383,11 @@ export async function run(): Promise<void> {
         await saveBaseline(snapshotPath);
         if (historyBranch && isDefaultBranchPush()) {
           try {
-            await appendToHistory(token, historyBranch, snapshotPath);
+            await appendToHistory(token, historyBranch, snapshotPath, historyFile);
+            const fileUrl = `${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/blob/${historyBranch}/${historyFile}`;
+            await core.summary?.addRaw?.(`History updated: [\`${historyFile}\`](${fileUrl}) on \`${historyBranch}\`\n`, true).write?.();
           } catch (e) {
-            core.warning(`Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch}: ${e}`);
+            core.warning(`Could not add the snapshot to ${historyFile} on ${historyBranch}: ${e}`);
           }
         }
       }
