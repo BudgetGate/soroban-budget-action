@@ -49095,6 +49095,7 @@ exports.renderPrHistory = renderPrHistory;
 exports.failedRunComment = failedRunComment;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
+const status_1 = __nccwpck_require__(65565);
 // Hidden marker that identifies the Budget Gate report comment on a PR.
 exports.COMMENT_MARKER = '<!-- budgetgate-report -->';
 async function ownCommentMatcher(octokit) {
@@ -49228,11 +49229,11 @@ function renderPrHistory(entries) {
     const rows = entries.map((e) => `| \`${e.commit.substring(0, 7)}\` | ${e.cpu === null ? 'unknown' : e.cpu} | ${e.result} |`).join('\n');
     return `<details><summary>Recent runs</summary>\n\n| Commit | CPU | Result |\n|---|---:|---|\n${rows}\n\n</details>`;
 }
-function failedRunComment(exitCode, details) {
+function failedRunComment(exitCode, details, badge = false) {
     const { serverUrl, repo, runId } = github.context;
     const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
     const hint = exitCode === 2 ? '\n\n**Hint:** core exited with code 2, which usually means a usage or configuration error (bad fixture, RPC URL, or baseline). Check the workflow run log for the exact message.\n' : '';
-    return `${exports.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.${hint}\n\n${commentFooter(details)}`;
+    return `${exports.COMMENT_MARKER}\n${(0, status_1.statusHeader)('run-failed', badge)}\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.${hint}\n\n${commentFooter(details)}`;
 }
 
 
@@ -49736,6 +49737,7 @@ const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
 const snapshot_output_1 = __nccwpck_require__(95761);
+const status_1 = __nccwpck_require__(65565);
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text) {
     try {
@@ -49817,6 +49819,15 @@ function parseBaselineRequirement(value) {
         return true;
     throw new Error(`require-baseline must be true or false, not ${JSON.stringify(value)}`);
 }
+// parseStatusBadge reads status-badge: only true or false, empty false (no outside image).
+function parseStatusBadge(value) {
+    const v = value.trim().toLowerCase();
+    if (v === '' || v === 'false')
+        return false;
+    if (v === 'true')
+        return true;
+    throw new Error(`status-badge must be true or false, not ${JSON.stringify(value)}`);
+}
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
@@ -49852,6 +49863,7 @@ async function run() {
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
         const requireBaseline = parseBaselineRequirement(core.getInput('require-baseline'));
+        const badge = parseStatusBadge(core.getInput('status-badge'));
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -49936,12 +49948,12 @@ async function run() {
             core.setOutput('regression_detected', 'false');
             (0, snapshot_output_1.setSnapshotOutputs)();
             const detail = errorOutput.trim() || 'no error output';
-            core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
+            core.setFailed(`${(0, status_1.statusText)('run-failed')} soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
             const details = { commitSha: github.context.sha, coreVersion };
-            await writeSummary((0, comment_1.failedRunComment)(exitCode, details));
+            await writeSummary((0, comment_1.failedRunComment)(exitCode, details, badge));
             try {
-                await (0, comment_1.upsertReportComment)(token, (0, comment_1.failedRunComment)(exitCode, details));
+                await (0, comment_1.upsertReportComment)(token, (0, comment_1.failedRunComment)(exitCode, details, badge));
             }
             catch (e) {
                 core.warning(`Could not update the PR comment: ${e}`);
@@ -49955,12 +49967,8 @@ async function run() {
             core.info(errorOutput.trim());
         }
         const hasRegression = exitCode === 1;
-        core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
         // With execute, exit 1 can also mean a call failed on the network; the report says which.
-        const failedBadge = execute ? 'Check%20Failed' : 'Regression%20Detected';
-        const badgeUrl = hasRegression
-            ? `https://img.shields.io/badge/BudgetGate-${failedBadge}-red`
-            : 'https://img.shields.io/badge/BudgetGate-Passing-success';
+        const status = (0, status_1.runStatus)(exitCode, execute);
         // Override label: a trusted maintainer can accept a regression on a pull request.
         let acceptedOverride = false;
         let acceptedBy = '';
@@ -50052,7 +50060,7 @@ async function run() {
         }
         const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
         const details = { commitSha: github.context.sha, coreVersion };
-        const report = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${(0, comment_1.commentFooter)(details)}`;
+        const report = `${comment_1.COMMENT_MARKER}\n${(0, status_1.statusHeader)(status, badge)}\n\n${note}${output}${overrideNote}${historyBlock}\n\n${(0, comment_1.commentFooter)(details)}`;
         // The job summary shows the report on every run, including where a comment cannot be posted.
         await writeSummary(report);
         // Optional Checks API report (#133).
@@ -50160,9 +50168,13 @@ async function run() {
             return;
         }
         if (regressionFailed) {
-            core.setFailed(execute
-                ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
-                : 'Resource cost regression detected! Check the PR comment for details.');
+            core.setFailed(`${(0, status_1.statusText)(status)} See the report in the PR comment or the job summary.`);
+        }
+        else if (hasRegression) {
+            core.info(`${(0, status_1.statusText)(status)} Accepted with the label ${overrideLabel}.`);
+        }
+        else {
+            core.info((0, status_1.statusText)(status));
         }
     }
     catch (error) {
@@ -50252,6 +50264,61 @@ function setSnapshotOutputs(file) {
     for (const name of exports.SNAPSHOT_OUTPUTS) {
         core.setOutput(name, facts ? facts[name] : '');
     }
+}
+
+
+/***/ },
+
+/***/ 65565
+(__unused_webpack_module, exports) {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.STATUS = void 0;
+exports.runStatus = runStatus;
+exports.statusText = statusText;
+exports.statusLine = statusLine;
+exports.statusBadge = statusBadge;
+exports.statusHeader = statusHeader;
+exports.STATUS = {
+    passing: { symbol: '✅', label: 'Passing', detail: 'no regression against the baseline.', colour: 'success' },
+    regression: { symbol: '❌', label: 'Regression detected', detail: 'a function costs more than the baseline allows.', colour: 'red' },
+    'check-failed': { symbol: '❌', label: 'Check failed', detail: 'a function costs more than the baseline allows, or a call failed when executed on the network.', colour: 'red' },
+    'run-failed': { symbol: '⚠️', label: 'Run failed', detail: 'soroban-budget-core did not produce a report.', colour: 'lightgrey' },
+};
+// runStatus maps core's exit code to a status: 0 passes, 1 is a regression (with execute, it can
+// also be a call that failed on the network), anything else is a failed run.
+function runStatus(exitCode, execute) {
+    if (exitCode === 0)
+        return 'passing';
+    if (exitCode === 1)
+        return execute ? 'check-failed' : 'regression';
+    return 'run-failed';
+}
+// statusText is the plain sentence for the log and annotations, e.g.
+// "Budget Gate: Regression detected: a function costs more than the baseline allows."
+function statusText(status) {
+    const s = exports.STATUS[status];
+    return `Budget Gate: ${s.label}: ${s.detail}`;
+}
+// statusLine is the first visible line of the comment and the summary, so it is what email
+// notifications and comment previews show.
+function statusLine(status) {
+    const s = exports.STATUS[status];
+    return `**${s.symbol} Budget Gate: ${s.label}**: ${s.detail}`;
+}
+// statusBadge is the shields.io badge, only when the status-badge input asks for it: by default the
+// comment loads nothing from another site. Its alt text states the result for screen readers and
+// for places where the image is blocked.
+function statusBadge(status) {
+    const s = exports.STATUS[status];
+    const text = (v) => encodeURIComponent(v).replace(/-/g, '--');
+    return `![Budget Gate: ${s.label}](https://img.shields.io/badge/BudgetGate-${text(s.label)}-${s.colour})`;
+}
+// statusHeader is the top of every report: the status line, the title, then the badge if asked for.
+function statusHeader(status, badge) {
+    return `${statusLine(status)}\n\n### 📊 Soroban Resource Budget Report${badge ? `\n\n${statusBadge(status)}` : ''}`;
 }
 
 

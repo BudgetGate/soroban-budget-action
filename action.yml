@@ -63,6 +63,10 @@ inputs:
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
+  status-badge:
+    description: 'true to add an img.shields.io badge under the result line; by default the report loads nothing from another site. Only true or false'
+    required: false
+    default: 'false'
   require-baseline:
     description: 'true to fail the step when there is no real baseline to compare against (baseline-source none or unusable), after the report is posted; for protected branches. Only true or false'
     required: false

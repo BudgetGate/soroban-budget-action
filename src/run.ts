@@ -10,6 +10,7 @@ import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
 import { setSnapshotOutputs } from './snapshot-output';
+import { runStatus, statusHeader, statusText } from './status';
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -94,6 +95,14 @@ function parseBaselineRequirement(value: string): boolean {
   throw new Error(`require-baseline must be true or false, not ${JSON.stringify(value)}`);
 }
 
+// parseStatusBadge reads status-badge: only true or false, empty false (no outside image).
+function parseStatusBadge(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  if (v === '' || v === 'false') return false;
+  if (v === 'true') return true;
+  throw new Error(`status-badge must be true or false, not ${JSON.stringify(value)}`);
+}
+
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
   const v = (value ?? '').trim().toLowerCase();
@@ -130,6 +139,7 @@ export async function run(): Promise<void> {
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
     const requireBaseline = parseBaselineRequirement(core.getInput('require-baseline'));
+    const badge = parseStatusBadge(core.getInput('status-badge'));
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -222,12 +232,12 @@ export async function run(): Promise<void> {
       core.setOutput('regression_detected', 'false');
       setSnapshotOutputs();
       const detail = errorOutput.trim() || 'no error output';
-      core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
+      core.setFailed(`${statusText('run-failed')} soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      await writeSummary(failedRunComment(exitCode, details));
+      await writeSummary(failedRunComment(exitCode, details, badge));
       try {
-        await upsertReportComment(token, failedRunComment(exitCode, details));
+        await upsertReportComment(token, failedRunComment(exitCode, details, badge));
       } catch (e) {
         core.warning(`Could not update the PR comment: ${e}`);
       }
@@ -241,13 +251,8 @@ export async function run(): Promise<void> {
     }
 
     const hasRegression = exitCode === 1;
-    core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
-
     // With execute, exit 1 can also mean a call failed on the network; the report says which.
-    const failedBadge = execute ? 'Check%20Failed' : 'Regression%20Detected';
-    const badgeUrl = hasRegression
-      ? `https://img.shields.io/badge/BudgetGate-${failedBadge}-red`
-      : 'https://img.shields.io/badge/BudgetGate-Passing-success';
+    const status = runStatus(exitCode, execute);
     // Override label: a trusted maintainer can accept a regression on a pull request.
     let acceptedOverride = false;
     let acceptedBy = '';
@@ -328,7 +333,7 @@ export async function run(): Promise<void> {
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
     const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-    const report = `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
+    const report = `${COMMENT_MARKER}\n${statusHeader(status, badge)}\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
 
     // The job summary shows the report on every run, including where a comment cannot be posted.
     await writeSummary(report);
@@ -433,9 +438,11 @@ export async function run(): Promise<void> {
     }
 
     if (regressionFailed) {
-      core.setFailed(execute
-        ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
-        : 'Resource cost regression detected! Check the PR comment for details.');
+      core.setFailed(`${statusText(status)} See the report in the PR comment or the job summary.`);
+    } else if (hasRegression) {
+      core.info(`${statusText(status)} Accepted with the label ${overrideLabel}.`);
+    } else {
+      core.info(statusText(status));
     }
 
   } catch (error) {
