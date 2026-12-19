@@ -48893,7 +48893,7 @@ async function resolveBaseline(baselinePath, token, releaseBaseline) {
     core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
     const cached = await resolveCachedBaseline(baselinePath);
     const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
-    return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
+    return { path: cached.path, empty: cached.empty, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
@@ -48941,6 +48941,7 @@ async function resolveCachedBaseline(baselinePath) {
     fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
     fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
     return {
+        empty: true,
         path: exports.BASELINE_CACHE_PATH,
         note: `> **No baseline found** (no \`${baselinePath}\` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
     };
@@ -49295,13 +49296,26 @@ async function rejectPullRequestFile(file, what, instead) {
 // This file imports nothing, so .github/scripts/core_contract.mjs can load it and check every flag
 // below against a real core release.
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.THRESHOLD_INPUTS = void 0;
 exports.coreArgs = coreArgs;
+// The threshold inputs (#62). Each is passed to core as the flag of the same name, with the value as
+// given, when the input is set; an empty input passes nothing, so core's own defaults apply. Core
+// validates the values: a bad one makes it exit 2, which the Action reports as a failed run.
+exports.THRESHOLD_INPUTS = [
+    'max-delta-pct',
+    'cap-warning-pct',
+    'max-cpu-increase',
+    'max-read-bytes-increase',
+    'max-write-bytes-increase',
+    'max-read-entries-increase',
+    'max-write-entries-increase',
+];
 // coreArgs builds core's command line.
 function coreArgs(run) {
     const args = ['--baseline', run.baselinePath];
     if (!run.fixturePath) {
         args.push('--new', run.snapshotPath);
-        return args;
+        return [...args, ...thresholdArgs(run)];
     }
     args.push('--fixture', run.fixturePath);
     if (run.rpcUrl) {
@@ -49313,6 +49327,17 @@ function coreArgs(run) {
     // environment; it is never put on the command line, which the runner logs.
     if (run.execute) {
         args.push('--execute');
+    }
+    return [...args, ...thresholdArgs(run)];
+}
+// thresholdArgs returns the threshold flags, the same in both modes.
+function thresholdArgs(run) {
+    const args = [];
+    for (const [name, value] of run.thresholds ?? []) {
+        args.push(`--${name}`, value);
+    }
+    if (run.failOnCapWarning) {
+        args.push('--fail-on-cap-warning');
     }
     return args;
 }
@@ -49684,6 +49709,9 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseExecute = parseExecute;
+exports.parseBooleanInput = parseBooleanInput;
+exports.countFunctions = countFunctions;
+exports.thresholdNote = thresholdNote;
 exports.isTruthy = isTruthy;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
@@ -49740,6 +49768,10 @@ function shouldSaveBaseline(saveOn, baselineBranches) {
 // parseExecute reads the execute input. Anything but true or false fails the run, so a typo cannot
 // silently turn the check off.
 function parseExecute(value) {
+    return parseBooleanInput('execute', value);
+}
+// parseBooleanInput reads a true/false input; empty is false and anything else fails the run.
+function parseBooleanInput(name, value) {
     const v = value.trim().toLowerCase();
     if (v === '' || v === 'false') {
         return false;
@@ -49747,7 +49779,26 @@ function parseExecute(value) {
     if (v === 'true') {
         return true;
     }
-    throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
+    throw new Error(`${name} must be true or false, not ${JSON.stringify(value)}`);
+}
+// countFunctions returns the number of functions in the snapshot core compared, or undefined when
+// the file is missing or is not a snapshot.
+function countFunctions(snapshotPath) {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+        return Array.isArray(parsed.functions) ? parsed.functions.length : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+// thresholdNote is the line above the report that lists the thresholds the workflow set, so a
+// reviewer can see why a change passed or failed. Empty when none was set.
+function thresholdNote(thresholds, failOnCapWarning) {
+    const set = thresholds.map(([name, value]) => `\`${name}: ${value.replace(/`/g, "'")}\``);
+    if (failOnCapWarning)
+        set.push('`fail-on-cap-warning: true`');
+    return set.length ? `> **Thresholds set in this workflow:** ${set.join(', ')}. Other thresholds use core's defaults.` : '';
 }
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 function isTruthy(value) {
@@ -49783,6 +49834,13 @@ async function run() {
         const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const thresholds = [];
+        for (const name of core_args_1.THRESHOLD_INPUTS) {
+            const value = core.getInput(name).trim();
+            if (value)
+                thresholds.push([name, value]);
+        }
+        const failOnCapWarning = parseBooleanInput('fail-on-cap-warning', core.getInput('fail-on-cap-warning'));
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -49828,6 +49886,8 @@ async function run() {
             await (0, comment_1.markCommentInProgress)(token);
         }
         const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline);
+        // Known for certain once the baseline is resolved, so it is set on every path from here (#110).
+        core.setOutput('baseline_found', String(!baseline.empty));
         // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
         try {
             const raw = fs.readFileSync(baseline.path, 'utf8');
@@ -49862,12 +49922,13 @@ async function run() {
         options.ignoreReturnCode = true;
         // The snapshot core compares against the baseline; it becomes the next baseline on the default branch.
         const snapshotPath = fixturePath ? 'new.json' : newPath || 'new.json';
-        const args = (0, core_args_1.coreArgs)({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute });
+        const args = (0, core_args_1.coreArgs)({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute, thresholds, failOnCapWarning });
         const exitCode = await exec.exec(binaryPath, args, options);
         // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
         // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
         if (exitCode !== 0 && exitCode !== 1) {
             core.setOutput('regression_detected', 'false');
+            core.setOutput('result', 'error');
             const detail = errorOutput.trim() || 'no error output';
             core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
@@ -49885,6 +49946,10 @@ async function run() {
             core.info(errorOutput.trim());
         }
         const hasRegression = exitCode === 1;
+        const measured = countFunctions(snapshotPath);
+        if (measured !== undefined) {
+            core.setOutput('functions_measured', String(measured));
+        }
         core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
         // With execute, exit 1 can also mean a call failed on the network; the report says which.
         const failedBadge = execute ? 'Check%20Failed' : 'Regression%20Detected';
@@ -49938,7 +50003,8 @@ async function run() {
         const overrideNote = acceptedOverride
             ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
             : '';
-        const note = baseline.note ? `${baseline.note}\n\n` : '';
+        const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? ''].filter(Boolean);
+        const note = notes.length ? `${notes.join('\n\n')}\n\n` : '';
         // PR history (#119): read the previous comment's hidden data and append this run.
         let historySection = '';
         let historyHidden = '';
@@ -50083,6 +50149,9 @@ async function run() {
         }
         const regressionFailed = hasRegression && !acceptedOverride;
         core.setOutput('regression_detected', regressionFailed.toString());
+        // An accepted regression passes the step, so its result is pass; regression_accepted says why.
+        core.setOutput('result', regressionFailed ? 'regression' : 'pass');
+        core.setOutput('regression_accepted', String(hasRegression && acceptedOverride));
         if (regressionFailed) {
             core.setFailed(execute
                 ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
@@ -50090,6 +50159,8 @@ async function run() {
         }
     }
     catch (error) {
+        // Invalid inputs and any other failure before or after core ran: the result is still set.
+        core.setOutput('result', 'error');
         // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
         core.setFailed(error instanceof Error ? error.message : String(error));
     }

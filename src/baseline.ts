@@ -22,6 +22,8 @@ interface Baseline {
   path: string;
   // Shown at the top of the PR comment when the baseline is not a real one.
   note?: string;
+  // True when no baseline was found and core compares against an empty one.
+  empty?: boolean;
 }
 
 // Where the base commit's copy of a committed baseline file is written on pull requests.
@@ -64,7 +66,7 @@ export async function resolveBaseline(baselinePath: string, token: string, relea
   core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
   const cached = await resolveCachedBaseline(baselinePath);
   const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
-  return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
+  return { path: cached.path, empty: cached.empty, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
@@ -112,6 +114,7 @@ async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
   fs.mkdirSync(path.dirname(BASELINE_CACHE_PATH), { recursive: true });
   fs.writeFileSync(BASELINE_CACHE_PATH, EMPTY_BASELINE);
   return {
+    empty: true,
     path: BASELINE_CACHE_PATH,
     note: `> **No baseline found** (no \`${baselinePath}\` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
   };

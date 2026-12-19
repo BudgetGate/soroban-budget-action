@@ -64,9 +64,42 @@ inputs:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
 
+  max-delta-pct:
+    description: 'Passed to core as --max-delta-pct: the largest increase, in percent, of any metric before it is a regression (core defaults to 10; 0 turns it off). Empty uses core''s default'
+    required: false
+  cap-warning-pct:
+    description: 'Passed to core as --cap-warning-pct: the share of a network limit, in percent, at which core warns (core defaults to 80; 0 turns it off). Empty uses core''s default'
+    required: false
+  fail-on-cap-warning:
+    description: 'true passes --fail-on-cap-warning to core, so a cap warning fails the step like a regression. Empty or false passes nothing'
+    required: false
+  max-cpu-increase:
+    description: 'Passed to core as --max-cpu-increase: the largest absolute increase in CPU instructions before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  max-read-bytes-increase:
+    description: 'Passed to core as --max-read-bytes-increase: the largest absolute increase in read bytes before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  max-write-bytes-increase:
+    description: 'Passed to core as --max-write-bytes-increase: the largest absolute increase in write bytes before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  max-read-entries-increase:
+    description: 'Passed to core as --max-read-entries-increase: the largest absolute increase in read entries before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  max-write-entries-increase:
+    description: 'Passed to core as --max-write-entries-increase: the largest absolute increase in write entries before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  result:
+    description: 'pass, regression or error: what decided the step. Set on every run, including invalid inputs. With execute, regression also covers a call that failed on the network'
+  functions_measured:
+    description: 'Number of functions in the compared snapshot; empty when core failed before writing it'
+  baseline_found:
+    description: 'Boolean string false when no baseline was found and every function was compared against an empty one; empty when the run failed before looking'
+  regression_accepted:
+    description: 'Boolean string true when a regression was accepted with override-label (result is then pass)'
 
 runs:
   using: 'node24'
