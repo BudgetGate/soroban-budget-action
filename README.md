@@ -78,6 +78,10 @@ jobs:
 | `binary-version` | No | — | Core release to download, for example `0.2.8`. Linux, macOS and Windows runners on x64 or arm64 with core releases after v0.2.1; Linux x64 only with v0.2.1 and earlier. |
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
+| `fail-on-regression` | No | `true` | `false` reports a regression as a warning and lets the step pass: the comment says the regression does not block the merge, and the summary and `regression_detected` still show it. A run that could not compare (core exit `2`, a download error, …) still fails. With `execute`, core exits `1` both for a regression and for a call that failed on the network, so both become warnings. Any value other than `true` or `false` fails the step. |
+| `report-dir` | No | runner temp folder | Folder for the file in the `report-path` output. A relative path is resolved from the checkout. A folder inside the checkout is refused, so the report cannot be committed by accident. |
+| `comment-header` / `comment-footer` | No | — | Your own Markdown above and below the report, in the comment, the job summary and the report file. See [Adding your own text to the comment](#adding-your-own-text-to-the-comment). |
+| `comment-header-file` / `comment-footer-file` | No | — | The same text from a file in the repository. On a pull request it is read from the base commit, so a pull request cannot change its own message. Set the inline input or the file, not both. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
 
 ## Outputs
@@ -85,6 +89,79 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed, so check the step's outcome too. |
+| `report-path` | Path of a Markdown file with the same report as the job summary. When core could not compare, it holds the failed-run note, never core's error output (it can contain the RPC URL). The file is UTF-8, has `\n` line endings and ends with one newline. It is in the runner's temporary folder (or `report-dir`), outside the checkout, so it cannot be committed by accident. Each step gets its own file name. Empty when the Action stopped before core ran. |
+
+### Token permissions
+
+Each feature needs one permission of the workflow token. At the start of a run the Action logs the permissions the features that are on need. When one is missing, the warning gives the complete `permissions:` block, so a single change fixes them all. None of these fails the step: the report is still in the job summary.
+
+<!-- permissions-table -->
+| Feature | Permission |
+|---------|------------|
+| Reading the baseline and comment-*-file from the base commit | `contents: read` |
+| The pull request comment (`comment` other than `never`) | `pull-requests: write` |
+| `regression-label` | `pull-requests: write` |
+| `check-name` | `checks: write` |
+| `issue-on-regression` | `issues: write` |
+| `history-branch` | `contents: write` |
+<!-- /permissions-table -->
+
+- **Pull requests from forks** get a read-only token from GitHub. The Action sees this from the event, does not try to comment, label or create a check run, and says the report is in the job summary.
+- **A token given through `github-token`** that lacks a right gets its own message: a fine-grained token needs the matching repository permission (for example *Pull requests: Read and write*), and a classic token needs the `repo` scope.
+- **Read-only by setting:** if the workflow already lists the permission, a repository or organisation setting makes the token read-only. Look under Settings → Actions → General → Workflow permissions. An organisation can force this for all of its repositories.
+
+### Keeping the report as a file
+
+The report of a passing, failing and failed run can all be uploaded with one condition: `always()` runs the step after a failure, and the `report-path` check skips it when there is no report.
+
+```yaml
+      - uses: BudgetGate/soroban-budget-action@v0.2.4
+        id: budget
+        with:
+          fixture-path: budget-fixture.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.budget.outputs.report-path != ''
+        with:
+          name: budget-report
+          path: ${{ steps.budget.outputs.report-path }}
+```
+
+To collect the reports of several steps in one place, give each the same `report-dir`, such as `${{ runner.temp }}/budget-reports`, and upload the folder. A `report-dir` inside the checkout fails the step. To add the report to a release:
+
+```yaml
+      - if: always() && steps.budget.outputs.report-path != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.ref_name }}" "${{ steps.budget.outputs.report-path }}#Budget report" --clobber
+```
+
+### Adding your own text to the comment
+
+Tell contributors what to do when the check fails, such as where your budget policy is and whom to ask:
+
+```yaml
+      - uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget-fixture.json
+          comment-footer: |
+            {{#failing}}Need a higher budget for {{commit}}? Follow the [budget policy](https://github.com/acme/handbook/blob/main/budget-policy.md) and ask @acme/platform.{{/failing}}
+            {{#failed}}The check could not run: see the [workflow run]({{run_url}}).{{/failed}}
+```
+
+- **Placeholders:** `{{result}}` (`passing`, `regression detected` or `run failed`), `{{commit}}` (short SHA), `{{run_url}}`, `{{pr_number}}` and `{{repository}}`. An unknown placeholder is left as it is, with a warning.
+- **Sections:** text between `{{#passing}}` and `{{/passing}}` appears only on a passing run. `{{#failing}}` is for a regression, and `{{#failed}}` is for a run where core could not compare.
+- **Mentions** you write work as written. Contract and function names in the report come from the fixture, so the Action stops them from mentioning anybody.
+- **Markers:** the text can contain `<!-- budgetgate-report -->`. The Action makes it harmless, so it still finds its own comment.
+- **Length:** the report has priority. When the comment would be longer than GitHub's 65,536 characters, the footer is left out first, then the header, each with a warning.
+- With `comment: on-change`, placeholders that differ on every run, such as `{{commit}}`, count as a change.
+
+### From warnings to a required check
+
+Unlike `continue-on-error`, `fail-on-regression: false` still fails the step when the Action cannot compare, so a broken RPC or fixture is not hidden. A gentle way to adopt Budget Gate:
+
+1. **Watch.** Set `fail-on-regression: false` for a few weeks. Every pull request gets the report, and regressions show as warnings.
+2. **Block on main.** Fail only pull requests into `main`, with an expression: `fail-on-regression: ${{ github.base_ref == 'main' }}`. It gives the string `true` or `false`, which is all the input accepts.
+3. **Require it.** Remove the input (it defaults to `true`), and make the Budget Gate check required in the branch protection or ruleset of `main`.
 
 ## Examples
 

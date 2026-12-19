@@ -4,6 +4,12 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+- A missing token permission is explained: a 403 names the permission and gives the complete `permissions:` block for the features that are on, a token given through `github-token` and the read-only setting get their own message, and a pull request from a fork skips the comment, label and check run instead of failing to write them. The README lists every feature's permission (#123).
+- Inputs `comment-header` and `comment-footer` (or `-file`, read from the base commit on a pull request): your own Markdown around the report, with placeholders and sections for passing, failing and failed runs. The report keeps priority over the length limit, and names from a fixture can no longer mention anybody (#120).
+- Output `report-path`: a UTF-8 Markdown file with the same report as the job summary, or the failed-run note when core could not compare, in the runner's temporary folder with one name per step. Input `report-dir` chooses another folder outside the checkout (#111).
+- Input `fail-on-regression` (default `true`): `false` reports a regression as a warning, with a note in the comment, and passes the step; `regression_detected` is still `true`, and a run that cannot compare still fails (#108).
+
 ### Changed
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 
