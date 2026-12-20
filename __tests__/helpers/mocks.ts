@@ -17,18 +17,20 @@ export const mockExec = exec.exec as jest.Mock;
 
 export const mockDownloadTool = tc.downloadTool as jest.Mock;
 export const mockCacheFile = tc.cacheFile as jest.Mock;
+export const mockFind = tc.find as jest.Mock;
 
 export const mockRestoreCache = cache.restoreCache as jest.Mock;
 export const mockSaveCache = cache.saveCache as jest.Mock;
 
 export const mockCreateComment = jest.fn();
 export const mockUpdateComment = jest.fn();
+export const mockDeleteComment = jest.fn();
 export const mockListComments = jest.fn();
 export const mockPaginate = jest.fn();
 
 // placeholderInputs answers every input with the string 'default', as some older tests expect,
-// except execute (false), working-directory (empty) and fixture-path, which names the placeholder
+// except execute (false), working-directory and comment-id (empty) and fixture-path, which names the placeholder
 // fixture setup.ts writes: the Action checks that the fixture exists before running core (#68).
 // github-token is the test token, so the token sweep in setup.ts can see it if it leaks (#70).
 export const placeholderInputs = (name: string): string =>
-  name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'fixture-path' ? 'fixture.json' : name === 'github-token' ? 'fake-token' : 'default';
+  name === 'execute' ? 'false' : name === 'working-directory' || name === 'comment-id' ? '' : name === 'fixture-path' ? 'fixture.json' : name === 'github-token' ? 'fake-token' : 'default';

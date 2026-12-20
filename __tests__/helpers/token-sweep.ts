@@ -13,8 +13,10 @@ export const TEST_TOKEN = 'fake-token';
 // GitHub client it created (comment bodies, history file content, labels, issues, ...). Strings
 // are also checked base64-decoded, since the Contents API takes file content that way.
 //
-// One place is allowed and excluded on purpose: github.getOctokit(token), the only way the token
-// is meant to be used.
+// Two places are allowed and excluded on purpose: github.getOctokit(token), the only way the token
+// is meant to reach the GitHub API, and the GH_TOKEN / GITHUB_TOKEN environment of a `gh` call
+// (verify-attestation), which passes it to the GitHub CLI without the command line or the log.
+// The rest of a `gh` call, its argv included, is still checked.
 export function findTokenLeaks(token: string = TEST_TOKEN): string[] {
   const leaks: string[] = [];
   const seen = new WeakSet<object>();
@@ -39,7 +41,17 @@ export function findTokenLeaks(token: string = TEST_TOKEN): string[] {
 
   checkModule('core', core);
   if (core.summary) checkModule('core.summary', core.summary as unknown as object);
-  checkModule('exec', exec);
+  for (const [key, fn] of Object.entries(exec)) {
+    if (!jest.isMockFunction(fn)) continue;
+    fn.mock.calls.forEach((args, i) => {
+      const [command, argv, options] = args as [unknown, unknown, { env?: Record<string, string> } | undefined];
+      if (command === 'gh' && options?.env) {
+        const { GH_TOKEN: _gh, GITHUB_TOKEN: _github, ...env } = options.env;
+        return check(`exec.${key} call ${i + 1}`, [command, argv, { ...options, env }]);
+      }
+      check(`exec.${key} call ${i + 1}`, args);
+    });
+  }
   checkModule('tc', tc);
   checkModule('cache', cache);
 

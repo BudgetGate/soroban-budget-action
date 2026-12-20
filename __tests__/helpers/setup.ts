@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { findTokenLeaks } from './token-sweep';
-import { mockCreateComment, mockListComments, mockPaginate, mockRestoreCache, mockSaveCache, mockSummary, mockUpdateComment } from './mocks';
+import { mockCreateComment, mockDeleteComment, mockListComments, mockPaginate, mockRestoreCache, mockSaveCache, mockSummary, mockUpdateComment } from './mocks';
 
 jest.mock('@actions/cache');
 jest.mock('@actions/core');
@@ -50,6 +50,7 @@ beforeEach(() => {
       issues: {
         createComment: mockCreateComment,
         updateComment: mockUpdateComment,
+        deleteComment: mockDeleteComment,
         listComments: mockListComments,
       },
     },
@@ -79,5 +80,8 @@ beforeEach(() => {
 afterEach(() => {
   process.chdir(originalCwd);
   // No test may let the token reach a log, an output, core's argv, a comment or a file (#70).
-  expect(findTokenLeaks()).toEqual([]);
+  // Thrown rather than expect()ed: afterEach is not a test block (jest/no-standalone-expect), and a
+  // throw here still fails the test that leaked.
+  const leaks = findTokenLeaks();
+  if (leaks.length > 0) throw new Error(`The token leaked (#70):\n${leaks.join('\n')}`);
 });
