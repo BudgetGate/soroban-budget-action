@@ -27,6 +27,12 @@ interface Baseline {
 // Where the base commit's copy of a committed baseline file is written on pull requests.
 export const BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 
+// mergeGroupBaseSha reads the base commit from a merge_group payload. GitHub sends base_sha in
+// the webhook; some documented examples use base_commit.sha or base_commit.id.
+function mergeGroupBaseSha(mergeGroup: any): string | undefined {
+  return mergeGroup?.base_sha ?? mergeGroup?.base_commit?.sha ?? mergeGroup?.base_commit?.id;
+}
+
 // resolveBaseline picks the baseline to compare against: a file at baseline-path if it exists,
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
@@ -40,13 +46,15 @@ export async function resolveBaseline(baselinePath: string, token: string, relea
     return resolveCachedBaseline(baselinePath);
   }
   const pr = github.context.payload.pull_request;
-  const tracked = pr ? await trackedPath(baselinePath) : undefined;
-  if (!pr || !tracked) {
+  const mergeGroup = github.context.payload.merge_group;
+  const hasPrContext = Boolean(pr || mergeGroup);
+  const tracked = hasPrContext ? await trackedPath(baselinePath) : undefined;
+  if (!hasPrContext || !tracked) {
     core.info(`Using baseline file ${baselinePath}.`);
     return { path: baselinePath };
   }
 
-  const baseSha: string = pr.base?.sha ?? '';
+  const baseSha: string = (pr?.base?.sha ?? mergeGroupBaseSha(mergeGroup)) as string;
   const baseCopy = baseSha ? await fileAtCommit(token, tracked, baseSha) : undefined;
   if (baseCopy !== undefined) {
     fs.mkdirSync(path.dirname(BASE_BASELINE_PATH), { recursive: true });
@@ -71,8 +79,8 @@ export async function resolveBaseline(baselinePath: string, token: string, relea
 // baseline with a visible note.
 async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
   const pr = github.context.payload.pull_request;
-  const mergeGroupBaseSha: string | undefined = github.context.payload.merge_group?.base_sha;
-  const eventBaseSha: string = pr?.base?.sha ?? mergeGroupBaseSha ?? github.context.payload.before ?? '';
+  const mergeGroup = github.context.payload.merge_group;
+  const eventBaseSha: string = (pr?.base?.sha ?? mergeGroupBaseSha(mergeGroup) ?? github.context.payload.before ?? '') as string;
   const hasEventBase = Boolean(eventBaseSha && !/^0+$/.test(eventBaseSha));
 
   let exactKey: string;

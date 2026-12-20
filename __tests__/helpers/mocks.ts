@@ -17,11 +17,13 @@ export const mockExec = exec.exec as jest.Mock;
 
 export const mockDownloadTool = tc.downloadTool as jest.Mock;
 export const mockCacheFile = tc.cacheFile as jest.Mock;
+export const mockFind = tc.find as jest.Mock;
 
 export const mockRestoreCache = cache.restoreCache as jest.Mock;
 export const mockSaveCache = cache.saveCache as jest.Mock;
 
 export const mockCreateComment = jest.fn();
 export const mockUpdateComment = jest.fn();
+export const mockDeleteComment = jest.fn();
 export const mockListComments = jest.fn();
 export const mockPaginate = jest.fn();
