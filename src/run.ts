@@ -6,7 +6,7 @@ import * as path from 'path';
 import { resolveBaseline, saveBaseline } from './baseline';
 import { CommentDetails, commentFooter, commentHeading, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, skippedRunComment, updateExistingSkippedComment, upsertReportComment, validateCommentId } from './comment';
 import { formatMessage, resolveLanguage } from './i18n';
-import { rejectPullRequestFile } from './committed-files';
+import { rejectPullRequestFile, trackedPath } from './committed-files';
 import { coreArgs, THRESHOLD_INPUTS } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, canWriteHistory, HISTORY_FILE, parseHistoryLimit, validateHistoryFile } from './history';
@@ -196,6 +196,115 @@ async function resolveWorkflowRunPr(token: string, inputPr: string): Promise<num
   return trusted;
 }
 
+// sanitizeAnnotationText strips control characters and newlines so external text or file names
+// cannot inject extra workflow commands or forge lines in an annotation.
+export function sanitizeAnnotationText(value: string): string {
+  return value.replace(/[\r\n\0]+/g, ' ').trim();
+}
+
+export const COLLAPSE_LINE_THRESHOLD = 30;
+
+// splitCoreOutput separates core's Markdown table(s) from trailing notes (network mismatch,
+// network cap info, execution failure explanation) so notes are never hidden inside <details>.
+export function splitCoreOutput(output: string): { foldable: string; visibleNotes: string } {
+  if (!output) {
+    return { foldable: '', visibleNotes: '' };
+  }
+  const lines = output.split('\n');
+  const foldableLines: string[] = [];
+  const noteLines: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === '') {
+      // Blank lines between table sections stay with foldable if we have not collected notes yet;
+      // otherwise we normalize spacing when joining.
+      continue;
+    }
+    if (trimmed.startsWith('|')) {
+      foldableLines.push(line);
+    } else if (trimmed.startsWith('Executed on ') && trimmed.endsWith(':')) {
+      // Keep the execution table heading right above its table inside the fold unless a call failed;
+      // any trailing failure explanation or network note stays visible above the fold.
+      foldableLines.push('', line, '');
+    } else {
+      noteLines.push(line);
+    }
+  }
+
+  // If any execution row shows a failed call, keep the execution section visible above the fold too.
+  const hasFailedExecRow = foldableLines.some((l) => l.includes('❌ FAILED:'));
+  if (hasFailedExecRow) {
+    const execIdx = foldableLines.findIndex((l) => l.trim().startsWith('Executed on '));
+    if (execIdx !== -1) {
+      const start = execIdx > 0 && foldableLines[execIdx - 1] === '' ? execIdx - 1 : execIdx;
+      const execLines = foldableLines.splice(start).filter((l, idx, arr) => !(idx === 0 && l === '') && !(idx === arr.length - 1 && l === ''));
+      noteLines.push(...execLines);
+    }
+  }
+
+  return {
+    foldable: foldableLines.join('\n').trim(),
+    visibleNotes: noteLines.join('\n\n').trim(),
+  };
+}
+
+// countComparedFunctions returns the number of distinct functions compared across the baseline and
+// the measured snapshot, or null when neither snapshot could be read as a function list.
+export function countComparedFunctions(baselinePath: string, snapshotPath: string): number | null {
+  const names = new Set<string>();
+  let anyValid = false;
+  for (const p of [baselinePath, snapshotPath]) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as { functions?: Array<{ name?: unknown }> };
+      if (Array.isArray(parsed.functions)) {
+        anyValid = true;
+        for (const fn of parsed.functions) {
+          if (fn && typeof fn.name === 'string' && fn.name) {
+            names.add(fn.name);
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable or non-JSON files; core already validated them if it exited 0 or 1.
+    }
+  }
+  if (anyValid && names.size > 0) {
+    return names.size;
+  }
+  const snapCount = countFunctions(snapshotPath);
+  const baseCount = countFunctions(baselinePath);
+  if (snapCount !== undefined || baseCount !== undefined) {
+    return Math.max(snapCount ?? 0, baseCount ?? 0);
+  }
+  return null;
+}
+
+// formatFoldSummary builds the status line shown above a folded report, stating only what the
+// Action knows for certain from snapshots and core's exit code.
+export function formatFoldSummary(opts: {
+  comparedCount: number | null;
+  hasRegression: boolean;
+  acceptedOverride: boolean;
+  execute: boolean;
+}): string {
+  const { comparedCount, hasRegression, acceptedOverride, execute } = opts;
+  const countPart = comparedCount === null
+    ? 'Comparison complete'
+    : `${comparedCount} function${comparedCount === 1 ? '' : 's'} compared`;
+  let outcomePart: string;
+  if (!hasRegression) {
+    outcomePart = execute ? 'no regression and all executed calls succeeded' : 'no regression detected';
+  } else if (acceptedOverride) {
+    outcomePart = 'regression accepted via override label';
+  } else if (execute) {
+    outcomePart = 'regression or failed execution detected';
+  } else {
+    outcomePart = 'regression detected';
+  }
+  return `**${countPart}** — ${outcomePart}.`;
+}
+
 const SECURITY_DOCS_URL = 'https://github.com/BudgetGate/soroban-budget-action#security';
 
 // checkUnsafeEvent warns on pull_request_target and workflow_run because those events run with
@@ -246,6 +355,36 @@ export async function checkUnsafeEvent(execute: boolean, allowUnsafeEvent: boole
 }
 
 export async function run(): Promise<void> {
+  // Default to false so any early failure leaves regression_detected defined.
+  core.setOutput('regression_detected', 'false');
+  const rawAnnotations = core.getInput('annotations');
+  // action.yml gives 'true' as the default, so an empty value only comes from a caller that skips
+  // the defaults (such as the unit tests) and means off.
+  const annotationsEnabled = isTruthy(rawAnnotations);
+  // failRun fails the step. core.setFailed is exit code 1 plus an error annotation without a file
+  // or title. With annotations on (#114), the Action writes that one annotation itself instead:
+  // a short text with a title, on the fixture file when the pull request really contains it, and
+  // never core's stderr. The full message still goes to the log. So a run has at most one
+  // annotation. With annotations off, it is core.setFailed as before.
+  const failRun = async (message: string, annotation: string, title: string, candidateFile?: string): Promise<void> => {
+    if (!annotationsEnabled) {
+      core.setFailed(message);
+      return;
+    }
+    const safeMessage = sanitizeAnnotationText(annotation);
+    const safeTitle = sanitizeAnnotationText(title);
+    let annotationFile: string | undefined;
+    if (candidateFile && fs.existsSync(candidateFile)) {
+      const tracked = await trackedPath(candidateFile);
+      if (tracked) {
+        annotationFile = sanitizeAnnotationText(tracked);
+      }
+    }
+    core.info(message);
+    process.exitCode = 1;
+    core.error(safeMessage, annotationFile ? { title: safeTitle, file: annotationFile } : { title: safeTitle });
+  };
+
   try {
     const token = core.getInput('github-token');
     const baselinePath = core.getInput('baseline-path') || 'baseline.json';
@@ -277,6 +416,11 @@ export async function run(): Promise<void> {
     }
     const regressionLabel = core.getInput('regression-label');
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
+    const rawCollapse = core.getInput('collapse-report');
+    const collapseMode = rawCollapse && rawCollapse !== 'default' ? rawCollapse : 'auto';
+    if (!['auto', 'always', 'never'].includes(collapseMode)) {
+      throw new Error(`collapse-report must be auto, always or never, not ${JSON.stringify(rawCollapse)}`);
+    }
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
     const thresholds: Array<[string, string]> = [];
@@ -443,7 +587,7 @@ export async function run(): Promise<void> {
       core.setOutput('regression_detected', 'false');
       core.setOutput('result', 'error');
       const detail = errorOutput.trim() || 'no error output';
-      core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
+      await failRun(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
       const failedReport = failedRunComment(exitCode, details, commentId, language);
@@ -461,6 +605,8 @@ export async function run(): Promise<void> {
     }
 
     const hasRegression = exitCode === 1;
+    // Set regression_detected immediately after core exits so a later throw cannot leave it as 'false'.
+    core.setOutput('regression_detected', hasRegression.toString());
     const measured = countFunctions(snapshotPath);
     if (measured !== undefined) {
       core.setOutput('functions_measured', String(measured));
@@ -563,8 +709,27 @@ export async function run(): Promise<void> {
       historyHidden = `<!-- budgetgate-pr-history:${JSON.stringify(merged)} -->`;
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
-          const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      const report = `${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details, language)}`;
+    const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
+    const report = `${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details, language)}`;
+    const { foldable, visibleNotes } = splitCoreOutput(output);
+    const foldableLineCount = foldable ? foldable.split('\n').length : 0;
+    const shouldCollapse =
+      Boolean(foldable) &&
+      (collapseMode === 'always' ||
+        (collapseMode === 'auto' && !hasRegression && foldableLineCount > COLLAPSE_LINE_THRESHOLD));
+    let commentOutput = output;
+    if (shouldCollapse) {
+      const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
+      const foldSummaryLine = formatFoldSummary({
+        comparedCount,
+        hasRegression,
+        acceptedOverride,
+        execute,
+      });
+      const notesPrefix = visibleNotes ? `${visibleNotes}\n\n` : '';
+      commentOutput = `${notesPrefix}${foldSummaryLine}\n\n<details>\n<summary>Full report (${foldableLineCount} lines)</summary>\n\n${foldable}\n\n</details>`;
+    }
+    const commentReport = `${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${commentOutput}${overrideNote}${historyBlock}\n\n${commentFooter(details, language)}`;
 
       // The job summary shows the report on every run, including where a comment cannot be posted.
       await writeSummary(report);
@@ -600,11 +765,11 @@ export async function run(): Promise<void> {
       // not fail the check: the result is decided by core's exit code below.
       let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
-        shouldComment = await reportChanged(token, report, commentId);
+        shouldComment = await reportChanged(token, commentReport, commentId);
       }
       if (shouldComment) {
         try {
-          await upsertReportComment(token, report, commentId);
+          await upsertReportComment(token, commentReport, commentId);
         } catch (e) {
           core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
         }
@@ -686,15 +851,24 @@ export async function run(): Promise<void> {
     core.setOutput('regression_accepted', String(hasRegression && acceptedOverride));
 
     if (regressionFailed) {
-      core.setFailed(execute
+      const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
+      const fnPrefix = comparedCount !== null
+        ? `Compared ${comparedCount} function${comparedCount === 1 ? '' : 's'}: `
+        : '';
+      const annotationSummary = execute
+        ? `${fnPrefix}resource cost regression or failed call execution detected. See the PR comment or job summary for the full report.`
+        : `${fnPrefix}resource cost regression detected. See the PR comment or job summary for the full report.`;
+      const msg = execute
         ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
-        : 'Resource cost regression detected! Check the PR comment for details.');
+        : 'Resource cost regression detected! Check the PR comment for details.';
+      await failRun(msg, annotationSummary, 'BudgetGate regression', fixturePath || undefined);
     }
 
   } catch (error) {
     // Invalid inputs and any other failure before or after core ran: the result is still set.
     core.setOutput('result', 'error');
     // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
-    core.setFailed(error instanceof Error ? error.message : String(error));
+    const msg = error instanceof Error ? error.message : String(error);
+    await failRun(msg, msg, 'BudgetGate failed');
   }
 }

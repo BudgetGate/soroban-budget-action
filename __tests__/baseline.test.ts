@@ -323,5 +323,221 @@ describe('soroban-budget-action', () => {
         expect(mockSetFailed).not.toHaveBeenCalled();
       });
     });
+
+    describe('events without a base SHA and all trigger event payloads (#66)', () => {
+      const SHA = 'abc1234567890abc1234567890abc1234567890a';
+      const BASE = 'bbb1234567890abc1234567890abc1234567890b';
+      // Each event the Action can run on, with the commit it compares with and whether the
+      // newest-baseline fallback is allowed.
+      it.each([
+        ['pull_request', { pull_request: { number: 1, base: { sha: BASE } } }, BASE, true],
+        ['push', { before: BASE, repository: { default_branch: 'main' } }, BASE, true],
+        ['push (new branch)', { before: '0'.repeat(40), created: true }, SHA, false],
+        ['push (tag)', { ref: 'refs/tags/v1.0.0', before: '0'.repeat(40), created: true }, SHA, false],
+        ['merge_group', { merge_group: { base_sha: BASE, head_sha: SHA } }, BASE, true],
+        ['schedule', { schedule: '0 0 * * *' }, SHA, false],
+        ['workflow_dispatch', { inputs: {} }, SHA, false],
+        ['release', { action: 'published', release: { tag_name: 'v1.0.0' } }, SHA, false],
+      ])('%s compares with the right commit', async (eventName, payload, expectedSha, fallback) => {
+        github.context.eventName = eventName.split(' ')[0];
+        github.context.payload = payload;
+        github.context.sha = SHA;
+        mockGetInput.mockImplementation(inputs());
+        mockRestoreCache.mockResolvedValue(undefined);
+        mockExec.mockResolvedValue(0);
+
+        await run();
+
+        expect(mockRestoreCache).toHaveBeenCalledWith(
+          [BASELINE_CACHE_PATH],
+          `${BASELINE_CACHE_PREFIX}${expectedSha}`,
+          fallback ? [BASELINE_CACHE_PREFIX] : undefined,
+          undefined,
+          true,
+        );
+      });
+
+      it('restores the measured commit baseline with no restore keys when payload is empty (workflow_dispatch)', async () => {
+        github.context.eventName = 'workflow_dispatch';
+        github.context.payload = {};
+        github.context.sha = 'deadbeef1234567890';
+        mockGetInput.mockImplementation(inputs());
+        restoreCached(`${BASELINE_CACHE_PREFIX}deadbeef1234567890`);
+        mockExec.mockResolvedValue(0);
+
+        await run();
+
+        expect(mockRestoreCache).toHaveBeenCalledWith(
+          [BASELINE_CACHE_PATH],
+          `${BASELINE_CACHE_PREFIX}deadbeef1234567890`,
+          undefined,
+          undefined,
+          true,
+        );
+        expect(core.info).toHaveBeenCalledWith(
+          'Event has no base commit; looking up baseline for commit deadbee.',
+        );
+        expect(core.summary.addRaw).toHaveBeenCalledWith(
+          expect.stringContaining('**Baseline from this commit (`deadbee`):** this event has no base commit'),
+        );
+      });
+
+      it('restores the measured commit baseline with no restore keys on first push of a new branch (40 zeros)', async () => {
+        github.context.eventName = 'push';
+        github.context.ref = 'refs/heads/feat/new-branch';
+        github.context.payload = {
+          ref: 'refs/heads/feat/new-branch',
+          before: '0000000000000000000000000000000000000000',
+          after: 'cafebabe1234567890abcdef1234567890abcdef',
+          created: true,
+          deleted: false,
+          forced: false,
+          repository: { default_branch: 'main' },
+        };
+        github.context.sha = 'cafebabe1234567890abcdef1234567890abcdef';
+        mockGetInput.mockImplementation(inputs());
+        mockRestoreCache.mockResolvedValue(undefined);
+        mockExec.mockResolvedValue(0);
+
+        await run();
+
+        expect(mockRestoreCache).toHaveBeenCalledWith(
+          [BASELINE_CACHE_PATH],
+          `${BASELINE_CACHE_PREFIX}cafebabe1234567890abcdef1234567890abcdef`,
+          undefined,
+          undefined,
+          true,
+        );
+        expect(core.info).toHaveBeenCalledWith(
+          'Event has no base commit; looking up baseline for commit cafebab.',
+        );
+        expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('no cached baseline'));
+        expect(core.summary.addRaw).toHaveBeenCalledWith(
+          expect.stringContaining('nothing cached for commit `cafebab` (this event has no base commit)'),
+        );
+      });
+
+      it('compares a force-push against its real non-zero before SHA with prefix fallback', async () => {
+        github.context.eventName = 'push';
+        github.context.ref = 'refs/heads/feat/rebased';
+        github.context.payload = {
+          ref: 'refs/heads/feat/rebased',
+          before: '1111111122222222333333334444444455555555',
+          after: '6666666677777777888888889999999900000000',
+          created: false,
+          deleted: false,
+          forced: true,
+          repository: { default_branch: 'main' },
+        };
+        github.context.sha = '6666666677777777888888889999999900000000';
+        mockGetInput.mockImplementation(inputs());
+        restoreCached(`${BASELINE_CACHE_PREFIX}aaaaaaaa11111111`);
+        mockExec.mockResolvedValue(0);
+
+        await run();
+
+        expect(mockRestoreCache).toHaveBeenCalledWith(
+          [BASELINE_CACHE_PATH],
+          `${BASELINE_CACHE_PREFIX}1111111122222222333333334444444455555555`,
+          [BASELINE_CACHE_PREFIX],
+          undefined,
+          true,
+        );
+        expect(core.summary.addRaw).toHaveBeenCalledWith(
+          expect.stringContaining('**Baseline from another commit:** nothing was cached for the base commit (`1111111`)'),
+        );
+      });
+
+      it.each([
+        {
+          eventName: 'schedule',
+          ref: 'refs/heads/main',
+          sha: 'sched1234567890abcdef1234567890abcdef12',
+          payload: { schedule: '0 6 * * 1', repository: { default_branch: 'main' } },
+          expectedKeySha: 'sched1234567890abcdef1234567890abcdef12',
+          expectedRestoreKeys: undefined,
+        },
+        {
+          eventName: 'workflow_dispatch',
+          ref: 'refs/heads/main',
+          sha: 'manual1234567890abcdef1234567890abcdef1',
+          payload: { inputs: {}, ref: 'refs/heads/main', repository: { default_branch: 'main' } },
+          expectedKeySha: 'manual1234567890abcdef1234567890abcdef1',
+          expectedRestoreKeys: undefined,
+        },
+        {
+          eventName: 'push', // tag push has before = 40 zeros
+          ref: 'refs/tags/v0.3.0',
+          sha: 'tagsha1234567890abcdef1234567890abcdef12',
+          payload: { ref: 'refs/tags/v0.3.0', before: '0'.repeat(40), created: true, repository: { default_branch: 'main' } },
+          expectedKeySha: 'tagsha1234567890abcdef1234567890abcdef12',
+          expectedRestoreKeys: undefined,
+        },
+        {
+          eventName: 'release',
+          ref: 'refs/tags/v0.3.0',
+          sha: 'relsha1234567890abcdef1234567890abcdef12',
+          payload: { action: 'published', release: { tag_name: 'v0.3.0' }, repository: { default_branch: 'main' } },
+          expectedKeySha: 'relsha1234567890abcdef1234567890abcdef12',
+          expectedRestoreKeys: undefined,
+        },
+        {
+          eventName: 'merge_group',
+          ref: 'refs/heads/gh-readonly-queue/main/pr-42- base',
+          sha: 'mghead1234567890abcdef1234567890abcdef12',
+          payload: {
+            action: 'checks_requested',
+            merge_group: {
+              head_sha: 'mghead1234567890abcdef1234567890abcdef12',
+              base_sha: 'mgbase1234567890abcdef1234567890abcdef12',
+            },
+            repository: { default_branch: 'main' },
+          },
+          expectedKeySha: 'mgbase1234567890abcdef1234567890abcdef12',
+          expectedRestoreKeys: [BASELINE_CACHE_PREFIX],
+        },
+        {
+          eventName: 'pull_request',
+          ref: 'refs/pull/99/merge',
+          sha: 'prhead1234567890abcdef1234567890abcdef12',
+          payload: {
+            pull_request: {
+              number: 99,
+              head: { sha: 'prhead1234567890abcdef1234567890abcdef12' },
+              base: { sha: 'prbase1234567890abcdef1234567890abcdef12' },
+            },
+            repository: { default_branch: 'main' },
+          },
+          expectedKeySha: 'prbase1234567890abcdef1234567890abcdef12',
+          expectedRestoreKeys: [BASELINE_CACHE_PREFIX],
+        },
+      ])('selects the right baseline key and restoreKeys for $eventName ($ref)', async ({ eventName, ref, sha, payload, expectedKeySha, expectedRestoreKeys }) => {
+        Object.defineProperty(github, 'context', {
+          value: {
+            eventName,
+            ref,
+            sha,
+            payload,
+            repo: { owner: 'test-owner', repo: 'test-repo' },
+            serverUrl: 'https://github.com',
+            runId: 987,
+          },
+          writable: true,
+        });
+        mockGetInput.mockImplementation(inputs());
+        restoreCached(`${BASELINE_CACHE_PREFIX}${expectedKeySha}`);
+        mockExec.mockResolvedValue(0);
+
+        await run();
+
+        expect(mockRestoreCache).toHaveBeenCalledWith(
+          [BASELINE_CACHE_PATH],
+          `${BASELINE_CACHE_PREFIX}${expectedKeySha}`,
+          expectedRestoreKeys,
+          undefined,
+          true,
+        );
+      });
+    });
   });
 });

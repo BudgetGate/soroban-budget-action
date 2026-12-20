@@ -20,6 +20,9 @@ jest.mock('os', () => ({ ...jest.requireActual('os'), platform: jest.fn(), arch:
 let originalCwd: string;
 
 beforeEach(() => {
+  // With annotations on, a failing run sets process.exitCode itself (#114); it must not end Jest's
+  // own process with a failure.
+  process.exitCode = undefined;
   // Reset, not clear: clearing keeps the return values an earlier test set.
   jest.resetAllMocks();
 

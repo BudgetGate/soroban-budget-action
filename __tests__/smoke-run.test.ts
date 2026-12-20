@@ -62,7 +62,9 @@ describe('smoke-running the downloaded core binary', () => {
     expect(order).toEqual(['chmod +x', 'core --help']);
     expect(mockRestoreCache).not.toHaveBeenCalled();
     expect(mockCreateComment).not.toHaveBeenCalled();
-    expect(mockSetOutput).not.toHaveBeenCalledWith('regression_detected', expect.anything());
+    // Every failed run sets regression_detected to false (#69); nothing else is reported.
+    expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'false');
+    expect(mockSetOutput).not.toHaveBeenCalledWith('regression_detected', 'true');
   });
 
   it('fails early with the reason when the binary cannot be started', async () => {

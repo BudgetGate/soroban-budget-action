@@ -73,7 +73,8 @@ describe('outputs', () => {
 
     await run();
 
-    expect(outputs()).toEqual({ result: 'error' });
+    // regression_detected is false on every run that fails before core reports (#69).
+    expect(outputs()).toEqual({ regression_detected: 'false', result: 'error' });
     expect(mockExec).not.toHaveBeenCalled();
   });
 
@@ -82,8 +83,8 @@ describe('outputs', () => {
 
     await run();
 
-    // regression_detected keeps its old behaviour: not set when the run throws.
-    expect(outputs()).toEqual({ baseline_found: 'true', result: 'error' });
+    // regression_detected is false on every run that fails before core reports (#69).
+    expect(outputs()).toEqual({ baseline_found: 'true', regression_detected: 'false', result: 'error' });
     expect(mockSetFailed).toHaveBeenCalledWith('Unable to locate executable file: ./budget-core');
   });
 

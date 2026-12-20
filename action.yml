@@ -137,10 +137,18 @@ inputs:
   max-write-entries-increase:
     description: 'Passed to core as --max-write-entries-increase: the largest absolute increase in write entries before it is a regression (core defaults to 0, off). Empty uses core''s default'
     required: false
+  annotations:
+    description: 'true to emit at most one workflow annotation (attached to a committed fixture-path on regression, or without a file on failure / generated fixtures), false to disable annotations (default true)'
+    required: false
+    default: 'true'
+  collapse-report:
+    description: 'When to fold the report table in the PR comment: auto (folds passing reports over 30 lines), always or never (default auto)'
+    required: false
+    default: 'auto'
 
 outputs:
   regression_detected:
-    description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+    description: 'Boolean string true if core exited 1 and no override-label accepted it: a regression or, with execute, a call that failed on the network. false on every other run, including a run that failed before core reported'
   result:
     description: 'pass, regression, skipped or error: what decided the step. Set on every run, including invalid inputs; skipped when skip is true. With execute, regression also covers a call that failed on the network'
   functions_measured:

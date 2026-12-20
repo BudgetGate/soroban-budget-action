@@ -86,26 +86,40 @@ async function resolveCachedBaseline(baselinePath: string, language?: string): P
   const pr = github.context.payload.pull_request;
   const mergeGroup = github.context.payload.merge_group;
   const eventBaseSha: string = (pr?.base?.sha ?? mergeGroupBaseSha(mergeGroup) ?? github.context.payload.before ?? '') as string;
-  // When the run checks out a merge commit, its second parent is the base commit that was actually
-  // compared. Prefer it when it is available, so a base branch that moved after the event does not
-  // skew the report. Without that history, keep the event's base commit.
+  const hasEventBase = Boolean(eventBaseSha && !/^0+$/.test(eventBaseSha));
+
+  let exactKey: string;
+  let restoreKeys: string[] | undefined;
   let baseSha = eventBaseSha;
-  try {
-    const out = await exec.getExecOutput('git', ['rev-parse', 'HEAD^1'], { ignoreReturnCode: true, silent: true });
-    const mergeBase = (out.stdout || '').trim();
-    if (out.exitCode === 0 && mergeBase) {
-      if (mergeBase !== eventBaseSha && eventBaseSha) {
-        core.info(`Base commit from the checked-out merge commit (${mergeBase.substring(0, 7)}) differs from the one in the event (${eventBaseSha.substring(0, 7)}); using the checked-out one.`);
+
+  if (!hasEventBase) {
+    const sha = github.context.sha || '';
+    core.info(`Event has no base commit; looking up baseline for commit ${sha.substring(0, 7)}.`);
+    exactKey = `${BASELINE_CACHE_PREFIX}${sha}`;
+    restoreKeys = undefined;
+  } else {
+    // When the run checks out a merge commit, its second parent is the base commit that was actually
+    // compared. Prefer it when it is available, so a base branch that moved after the event does not
+    // skew the report. Without that history, keep the event's base commit.
+    try {
+      const out = await exec.getExecOutput('git', ['rev-parse', 'HEAD^1'], { ignoreReturnCode: true, silent: true });
+      const mergeBase = (out.stdout || '').trim();
+      if (out.exitCode === 0 && mergeBase) {
+        if (mergeBase !== eventBaseSha && eventBaseSha) {
+          core.info(`Base commit from the checked-out merge commit (${mergeBase.substring(0, 7)}) differs from the one in the event (${eventBaseSha.substring(0, 7)}); using the checked-out one.`);
+        }
+        baseSha = mergeBase;
       }
-      baseSha = mergeBase;
+    } catch (e) {
+      core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
     }
-  } catch (e) {
-    core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
+    exactKey = `${BASELINE_CACHE_PREFIX}${baseSha}`;
+    restoreKeys = [BASELINE_CACHE_PREFIX];
   }
-  const exactKey = `${BASELINE_CACHE_PREFIX}${baseSha}`;
+
   let rejected = '';
   try {
-    const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
+    const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, restoreKeys, undefined, CROSS_OS_CACHE);
     // A restored baseline gets the same check as one about to be saved (#199): entries saved
     // before that check, or written by another tool, can be broken.
     const check = key ? checkSnapshotFile(BASELINE_CACHE_PATH) : undefined;
@@ -115,6 +129,13 @@ async function resolveCachedBaseline(baselinePath: string, language?: string): P
     } else if (key) {
       core.info(`Restored baseline from cache entry ${key}.`);
       if (key === exactKey) {
+        if (!hasEventBase) {
+          const sha = github.context.sha || '';
+          return {
+            path: BASELINE_CACHE_PATH,
+            note: `> **Baseline from this commit (\`${sha.substring(0, 7)}\`):** this event has no base commit, so it compares against the cached baseline of the commit being measured.`,
+          };
+        }
         return { path: BASELINE_CACHE_PATH };
       }
       // The prefix fallback picks the newest baseline of any commit, for example after GitHub
@@ -136,11 +157,18 @@ async function resolveCachedBaseline(baselinePath: string, language?: string): P
 
   fs.mkdirSync(path.dirname(BASELINE_CACHE_PATH), { recursive: true });
   fs.writeFileSync(BASELINE_CACHE_PATH, EMPTY_BASELINE);
+  const sha = github.context.sha || '';
+  const noBaselineDetail = hasEventBase
+    ? `no \`${baselinePath}\` and nothing cached from the base branch`
+    : `no \`${baselinePath}\` and nothing cached for commit \`${sha.substring(0, 7)}\` (this event has no base commit)`;
   return {
     empty: true,
     path: BASELINE_CACHE_PATH,
-    // The reason a cached baseline was rejected stays in English: it quotes the check's own message.
-    note: formatMessage(language, 'baselineNoBaselineNote', { baselinePath }) + rejected,
+    // An event without a base commit is described in English only, as is the reason a cached
+    // baseline was rejected: it quotes the check's own message.
+    note: (hasEventBase
+      ? formatMessage(language, 'baselineNoBaselineNote', { baselinePath })
+      : `> **No baseline found** (${noBaselineDetail}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`) + rejected,
   };
 }
 
