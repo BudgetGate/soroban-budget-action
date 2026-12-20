@@ -1,13 +1,13 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as fs from 'fs';
-import { HISTORY_FILE, HISTORY_LIMIT, HISTORY_MAX_LIMIT, parseHistoryLimit } from '../src/history';
+import { BADGE_FILE, HISTORY_FILE, HISTORY_LIMIT, HISTORY_MAX_LIMIT, parseHistoryLimit, TREND_FILE } from '../src/history';
 import { run } from '../src/run';
 import { mockGetInput, mockSetFailed, mockExec, mockPaginate } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   describe('history', () => {
-    const NEW_SNAPSHOT = { schema_version: '2.0', commit_sha: 'headsha', functions: [{ name: 'f' }] };
+    const NEW_SNAPSHOT = { schema_version: '2.0', commit_sha: 'headsha', functions: [{ name: 'f', cpu_instructions: 42 }] };
     const notFound = Object.assign(new Error('Not Found'), { status: 404 });
     let repos: Record<string, jest.Mock>;
     let git: Record<string, jest.Mock>;
@@ -28,9 +28,10 @@ describe('soroban-budget-action', () => {
     const existingHistory = (snapshots: unknown[]) => ({
       data: { type: 'file', sha: 'filesha', content: Buffer.from(JSON.stringify({ snapshots })).toString('base64') },
     });
-    const writtenSnapshots = (): unknown[] => {
-      const { content } = repos.createOrUpdateFileContents.mock.calls[0][0];
-      return JSON.parse(Buffer.from(content, 'base64').toString('utf8')).snapshots;
+    const tree = (call = 0): Array<{ path: string; content: string }> => git.createTree.mock.calls[call][0].tree;
+    const writtenSnapshots = (call = 0): unknown[] => {
+      const entry = tree(call).find((item) => item.path === HISTORY_FILE);
+      return JSON.parse(entry!.content).snapshots;
     };
 
     beforeEach(() => {
@@ -41,14 +42,14 @@ describe('soroban-budget-action', () => {
         return 0;
       });
       repos = {
-        getBranch: jest.fn().mockResolvedValue({ data: {} }),
+        getBranch: jest.fn().mockResolvedValue({ data: { commit: { sha: 'parentsha', commit: { tree: { sha: 'basetree' } } } } }),
         getContent: jest.fn(),
-        createOrUpdateFileContents: jest.fn().mockResolvedValue({ data: {} }),
       };
       git = {
         createTree: jest.fn().mockResolvedValue({ data: { sha: 'treesha' } }),
         createCommit: jest.fn().mockResolvedValue({ data: { sha: 'commitsha' } }),
         createRef: jest.fn().mockResolvedValue({ data: {} }),
+        updateRef: jest.fn().mockResolvedValue({ data: {} }),
       };
       (github.getOctokit as jest.Mock).mockReturnValue({ paginate: mockPaginate, rest: { repos, git, issues: {} } });
     });
@@ -58,22 +59,23 @@ describe('soroban-budget-action', () => {
 
       await run();
 
-      const tree = git.createTree.mock.calls[0][0];
-      expect(tree.tree).toEqual([expect.objectContaining({ path: HISTORY_FILE, mode: '100644', type: 'blob' })]);
-      expect(JSON.parse(tree.tree[0].content)).toEqual({ snapshots: [NEW_SNAPSHOT] });
+      expect(tree()).toEqual([expect.objectContaining({ path: HISTORY_FILE, mode: '100644', type: 'blob' })]);
+      expect(writtenSnapshots()).toEqual([NEW_SNAPSHOT]);
       expect(git.createCommit).toHaveBeenCalledWith(expect.objectContaining({ tree: 'treesha', parents: [], message: 'Add Budget Gate snapshot for headsha' }));
       expect(git.createRef).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo', ref: 'refs/heads/budgetgate-history', sha: 'commitsha' });
-      expect(repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+      expect(git.updateRef).not.toHaveBeenCalled();
     });
 
-    it('appends to the existing history and updates the file by its sha', async () => {
+    it('appends to the existing history and updates the branch head', async () => {
       repos.getContent.mockResolvedValue(existingHistory([{ commit_sha: 'a' }, { commit_sha: 'b' }]));
 
       await run();
 
       expect(repos.getContent).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo', path: HISTORY_FILE, ref: 'budgetgate-history' });
-      expect(repos.createOrUpdateFileContents).toHaveBeenCalledWith(expect.objectContaining({ path: HISTORY_FILE, branch: 'budgetgate-history', sha: 'filesha' }));
+      expect(git.createTree).toHaveBeenCalledWith(expect.objectContaining({ base_tree: 'basetree' }));
       expect(writtenSnapshots()).toEqual([{ commit_sha: 'a' }, { commit_sha: 'b' }, NEW_SNAPSHOT]);
+      expect(git.createCommit).toHaveBeenCalledWith(expect.objectContaining({ parents: ['parentsha'], tree: 'treesha' }));
+      expect(git.updateRef).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo', ref: 'heads/budgetgate-history', sha: 'commitsha', force: false });
       expect(mockSetFailed).not.toHaveBeenCalled();
     });
 
@@ -93,26 +95,28 @@ describe('soroban-budget-action', () => {
       repos.getContent
         .mockResolvedValueOnce(existingHistory([{ commit_sha: 'a' }]))
         .mockResolvedValueOnce({ data: { type: 'file', sha: 'newersha', content: Buffer.from(JSON.stringify({ snapshots: [{ commit_sha: 'a' }, { commit_sha: 'b' }] })).toString('base64') } });
-      repos.createOrUpdateFileContents
-        .mockRejectedValueOnce(Object.assign(new Error('is at filesha but expected newersha'), { status: 409 }))
+      git.createCommit
+        .mockResolvedValueOnce({ data: { sha: 'commit1' } })
+        .mockResolvedValueOnce({ data: { sha: 'commit2' } });
+      git.updateRef
+        .mockRejectedValueOnce(Object.assign(new Error('Update is not a fast forward'), { status: 422 }))
         .mockResolvedValueOnce({ data: {} });
 
       await run();
 
-      expect(repos.createOrUpdateFileContents).toHaveBeenCalledTimes(2);
-      const retry = repos.createOrUpdateFileContents.mock.calls[1][0];
-      expect(retry.sha).toBe('newersha');
-      expect(JSON.parse(Buffer.from(retry.content, 'base64').toString('utf8')).snapshots).toEqual([{ commit_sha: 'a' }, { commit_sha: 'b' }, NEW_SNAPSHOT]);
+      expect(git.updateRef).toHaveBeenCalledTimes(2);
+      expect(git.updateRef).toHaveBeenLastCalledWith({ owner: 'test-owner', repo: 'test-repo', ref: 'heads/budgetgate-history', sha: 'commit2', force: false });
+      expect(writtenSnapshots(1)).toEqual([{ commit_sha: 'a' }, { commit_sha: 'b' }, NEW_SNAPSHOT]);
       expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining(HISTORY_FILE));
     });
 
     it('gives up with a warning after three conflicting writes', async () => {
       repos.getContent.mockResolvedValue(existingHistory([]));
-      repos.createOrUpdateFileContents.mockRejectedValue(Object.assign(new Error('Conflict'), { status: 409 }));
+      git.updateRef.mockRejectedValue(Object.assign(new Error('Conflict'), { status: 409 }));
 
       await run();
 
-      expect(repos.createOrUpdateFileContents).toHaveBeenCalledTimes(3);
+      expect(git.updateRef).toHaveBeenCalledTimes(3);
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Conflict'));
       expect(mockSetFailed).not.toHaveBeenCalled();
     });
@@ -134,8 +138,9 @@ describe('soroban-budget-action', () => {
 
       await run();
 
-      expect(repos.createOrUpdateFileContents).toHaveBeenCalledWith(expect.objectContaining({ sha: undefined }));
+      expect(git.createTree).toHaveBeenCalledWith(expect.objectContaining({ base_tree: 'basetree' }));
       expect(writtenSnapshots()).toEqual([NEW_SNAPSHOT]);
+      expect(git.updateRef).toHaveBeenCalled();
     });
 
     it('records the pushed commit in the snapshot core writes', async () => {
@@ -144,6 +149,55 @@ describe('soroban-budget-action', () => {
       await run();
 
       expect(mockExec).toHaveBeenCalledWith('./budget-core', expect.arrayContaining(['--commit-sha', 'headsha']), expect.any(Object));
+    });
+
+    it('writes history, badge.json and trend.svg in one commit on an existing branch', async () => {
+      mockGetInput.mockImplementation(inputs({ badge: 'true', 'trend-chart': 'true' }));
+      repos.getContent.mockResolvedValue(existingHistory([{ commit_sha: 'a', functions: [{ name: 'f', cpu_instructions: 10 }] }]));
+
+      await run();
+
+      const entries = tree();
+      expect(entries.map((item) => item.path)).toEqual([HISTORY_FILE, BADGE_FILE, TREND_FILE]);
+      expect(JSON.parse(entries.find((item) => item.path === BADGE_FILE)!.content)).toEqual({
+        schemaVersion: 1,
+        label: 'budget gate',
+        message: 'passing',
+        color: 'brightgreen',
+      });
+      expect(entries.find((item) => item.path === TREND_FILE)!.content).toContain('<title id="title">Budget Gate trend</title>');
+      expect(entries.find((item) => item.path === TREND_FILE)!.content).toContain('<circle ');
+      expect(git.createCommit).toHaveBeenCalledTimes(1);
+      expect(git.createCommit).toHaveBeenCalledWith(expect.objectContaining({ parents: ['parentsha'] }));
+      expect(git.updateRef).toHaveBeenCalledTimes(1);
+      expect(git.createRef).not.toHaveBeenCalled();
+    });
+
+    it('creates a new branch with history, badge.json and trend.svg together', async () => {
+      mockGetInput.mockImplementation(inputs({ badge: 'true', 'trend-chart': 'true' }));
+      repos.getBranch.mockRejectedValue(notFound);
+
+      await run();
+
+      expect(tree().map((item) => item.path)).toEqual([HISTORY_FILE, BADGE_FILE, TREND_FILE]);
+      expect(git.createCommit).toHaveBeenCalledWith(expect.objectContaining({ parents: [] }));
+      expect(git.createRef).toHaveBeenCalledTimes(1);
+      expect(git.updateRef).not.toHaveBeenCalled();
+    });
+
+    it('marks the badge as a regression when the latest default-branch run regressed', async () => {
+      mockGetInput.mockImplementation(inputs({ badge: 'true' }));
+      mockExec.mockImplementation(async () => {
+        fs.writeFileSync('new.json', JSON.stringify(NEW_SNAPSHOT));
+        return 1;
+      });
+      repos.getContent.mockResolvedValue(existingHistory([]));
+
+      await run();
+
+      const badge = JSON.parse(tree().find((item) => item.path === BADGE_FILE)!.content);
+      expect(badge).toEqual({ schemaVersion: 1, label: 'budget gate', message: 'regression', color: 'red' });
+      expect(mockSetFailed).toHaveBeenCalled();
     });
 
     it.each([
@@ -155,7 +209,8 @@ describe('soroban-budget-action', () => {
       await run();
 
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining(warning));
-      expect(repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+      expect(git.createTree).not.toHaveBeenCalled();
+      expect(git.updateRef).not.toHaveBeenCalled();
       expect(mockSetFailed).not.toHaveBeenCalled();
     });
 
@@ -170,7 +225,8 @@ describe('soroban-budget-action', () => {
 
       expect(repos.getBranch).not.toHaveBeenCalled();
       expect(git.createRef).not.toHaveBeenCalled();
-      expect(repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+      expect(git.updateRef).not.toHaveBeenCalled();
+      expect(git.createTree).not.toHaveBeenCalled();
     });
 
     it('shortens the history when history-limit is lowered and logs how many were dropped', async () => {
