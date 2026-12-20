@@ -3,9 +3,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import * as https from 'https';
+import { EventEmitter } from 'events';
+
+jest.mock('https');
 import { coreAsset, verifyChecksum } from '../src/core-release';
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockExec, mockDownloadTool, mockCacheFile } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockExec, mockDownloadTool, mockCacheFile, mockFind } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   describe('binary-version', () => {
@@ -40,13 +44,16 @@ describe('soroban-budget-action', () => {
     };
 
     it('downloads the release binary, checks it against SHA256SUMS and runs it', async () => {
+      mockFind.mockReturnValue('');
       serveRelease(`${sha256('binary bytes')}  ${CORE_ASSET}\n`);
 
       await run();
 
+      expect(mockFind).toHaveBeenCalledWith('soroban-budget-core', '1.2.3', 'x64');
       expect(mockDownloadTool).toHaveBeenCalledWith(`${RELEASE}/budget-core-linux-amd64`);
       expect(mockDownloadTool).toHaveBeenCalledWith(`${RELEASE}/SHA256SUMS`);
       expect(mockCacheFile).toHaveBeenCalledWith('downloaded-binary', 'budget-core', 'soroban-budget-core', '1.2.3');
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('Downloaded soroban-budget-core v1.2.3.'));
       // The binary path is built with path.join, so it uses the runner's separator.
       const cachedBinary = path.join('/tmp/cached', 'budget-core');
       expect(mockExec).toHaveBeenCalledWith('chmod', ['+x', cachedBinary]);
@@ -55,6 +62,157 @@ describe('soroban-budget-action', () => {
         ['--baseline', 'base.json', '--fixture', 'fixture.json', '--rpc-url', 'https://rpc.example', '--output-json', 'new.json', '--commit-sha', 'headsha'],
         expect.any(Object)
       );
+      expect(mockSetFailed).not.toHaveBeenCalled();
+    });
+
+    it('reuses a verified cached binary without downloading it', async () => {
+      const cacheDir = path.join(process.cwd(), 'cached-core');
+      fs.mkdirSync(cacheDir);
+      fs.writeFileSync(path.join(cacheDir, 'budget-core'), 'binary bytes');
+      mockFind.mockReturnValue(cacheDir);
+      serveRelease(`${sha256('binary bytes')}  ${CORE_ASSET}\n`);
+
+      await run();
+
+      expect(mockFind).toHaveBeenCalledWith('soroban-budget-core', '1.2.3', 'x64');
+      expect(mockDownloadTool).toHaveBeenCalledTimes(1);
+      expect(mockDownloadTool).toHaveBeenCalledWith(`${RELEASE}/SHA256SUMS`);
+      expect(mockCacheFile).not.toHaveBeenCalled();
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('Using cached soroban-budget-core v1.2.3.'));
+      expect(core.info).not.toHaveBeenCalledWith(expect.stringContaining('Downloading soroban-budget-core'));
+      expect(mockExec).toHaveBeenCalledWith(path.join(cacheDir, 'budget-core'), expect.any(Array), expect.any(Object));
+      expect(mockSetFailed).not.toHaveBeenCalled();
+    });
+
+    it('replaces a corrupt cached binary with a warning and downloads it again', async () => {
+      const cacheDir = path.join(process.cwd(), 'corrupt-cache');
+      fs.mkdirSync(cacheDir);
+      fs.writeFileSync(path.join(cacheDir, 'budget-core'), 'corrupted bytes');
+      mockFind.mockReturnValue(cacheDir);
+      serveRelease(`${sha256('binary bytes')}  ${CORE_ASSET}\n`);
+
+      await run();
+
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Cached soroban-budget-core failed verification'));
+      expect(mockDownloadTool).toHaveBeenCalledWith(`${RELEASE}/${CORE_ASSET}`);
+      expect(mockCacheFile).toHaveBeenCalledWith('downloaded-binary', 'budget-core', 'soroban-budget-core', '1.2.3');
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('Downloaded soroban-budget-core v1.2.3.'));
+      expect(mockSetFailed).not.toHaveBeenCalled();
+    });
+
+    it('verifies build provenance with gh through the environment, not the command line or log', async () => {
+      mockGetInput.mockImplementation((name: string) => {
+        switch (name) {
+          case 'github-token': return 'fake-token';
+          case 'baseline-path': return 'base.json';
+          case 'fixture-path': return 'fixture.json';
+          case 'binary-version': return '1.2.3';
+          case 'verify-attestation': return 'true';
+          default: return '';
+        }
+      });
+      mockFind.mockReturnValue('');
+      serveRelease(`${sha256('binary bytes')}  ${CORE_ASSET}\n`);
+      mockExec.mockResolvedValue(0);
+
+      await run();
+
+      const cachedBinary = path.join('/tmp/cached', 'budget-core');
+      const ghCall = mockExec.mock.calls.find((call) => call[0] === 'gh');
+      expect(ghCall).toBeDefined();
+      expect(ghCall![1]).toEqual(['attestation', 'verify', cachedBinary, '--repo', 'BudgetGate/soroban-budget-core']);
+      expect(ghCall![1]).not.toContain('fake-token');
+      expect(ghCall![2].env).toEqual(expect.objectContaining({ GH_TOKEN: 'fake-token', GITHUB_TOKEN: 'fake-token' }));
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('Build provenance verified'));
+      expect(core.info).not.toHaveBeenCalledWith(expect.stringContaining('fake-token'));
+      expect(core.setFailed).not.toHaveBeenCalled();
+      expect(mockSetFailed).not.toHaveBeenCalled();
+    });
+
+    it('stops before running the binary when provenance verification fails', async () => {
+      mockGetInput.mockImplementation((name: string) => {
+        switch (name) {
+          case 'github-token': return 'fake-token';
+          case 'baseline-path': return 'base.json';
+          case 'fixture-path': return 'fixture.json';
+          case 'binary-version': return '1.2.3';
+          case 'verify-attestation': return 'true';
+          default: return '';
+        }
+      });
+      mockFind.mockReturnValue('');
+      serveRelease(`${sha256('binary bytes')}  ${CORE_ASSET}\n`);
+      mockExec.mockImplementation(async (cmd: string) => (cmd === 'gh' ? 1 : 0));
+
+      await run();
+
+      const cachedBinary = path.join('/tmp/cached', 'budget-core');
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Build provenance verification failed'));
+      expect(mockExec).not.toHaveBeenCalledWith(cachedBinary, expect.anything(), expect.anything());
+    });
+
+    it('fails clearly when gh is missing for attestation verification', async () => {
+      mockGetInput.mockImplementation((name: string) => {
+        switch (name) {
+          case 'github-token': return 'fake-token';
+          case 'baseline-path': return 'base.json';
+          case 'fixture-path': return 'fixture.json';
+          case 'binary-version': return '1.2.3';
+          case 'verify-attestation': return 'true';
+          default: return '';
+        }
+      });
+      mockFind.mockReturnValue('');
+      serveRelease(`${sha256('binary bytes')}  ${CORE_ASSET}\n`);
+      mockExec.mockImplementation(async (cmd: string) => {
+        if (cmd === 'gh') throw new Error('spawn gh ENOENT');
+        return 0;
+      });
+
+      await run();
+
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('needs the GitHub CLI (gh)'));
+      expect(mockExec).not.toHaveBeenCalledWith(path.join('/tmp/cached', 'budget-core'), expect.anything(), expect.anything());
+    });
+
+    it('resolves latest before cache lookup and attestation verification', async () => {
+      mockGetInput.mockImplementation((name: string) => {
+        switch (name) {
+          case 'github-token': return 'fake-token';
+          case 'baseline-path': return 'base.json';
+          case 'fixture-path': return 'fixture.json';
+          case 'binary-version': return 'latest';
+          case 'verify-attestation': return 'true';
+          default: return '';
+        }
+      });
+      const cacheDir = path.join(process.cwd(), 'latest-cache');
+      fs.mkdirSync(cacheDir);
+      fs.writeFileSync(path.join(cacheDir, 'budget-core'), 'binary bytes');
+      mockFind.mockReturnValue(cacheDir);
+      serveRelease(`${sha256('binary bytes')}  ${CORE_ASSET}\n`);
+      mockExec.mockResolvedValue(0);
+      const get = https.get as jest.Mock;
+      get.mockImplementation((_url: any, _options: any, callback: any) => {
+        const request = new EventEmitter();
+        const response = new EventEmitter() as any;
+        response.statusCode = 200;
+        callback(response);
+        process.nextTick(() => {
+          response.emit('data', Buffer.from(JSON.stringify({ tag_name: 'v1.2.3' })));
+          response.emit('end');
+        });
+        return request;
+      });
+
+      await run();
+
+      expect(get).toHaveBeenCalledWith('https://api.github.com/repos/BudgetGate/soroban-budget-core/releases/latest', expect.anything(), expect.any(Function));
+      expect(mockFind).toHaveBeenCalledWith('soroban-budget-core', '1.2.3', 'x64');
+      expect(mockDownloadTool).toHaveBeenCalledWith(`${RELEASE}/SHA256SUMS`);
+      expect(mockDownloadTool).not.toHaveBeenCalledWith(`${RELEASE}/${CORE_ASSET}`);
+      const cachedBinary = path.join(cacheDir, 'budget-core');
+      expect(mockExec).toHaveBeenCalledWith('gh', ['attestation', 'verify', cachedBinary, '--repo', 'BudgetGate/soroban-budget-core'], expect.anything());
       expect(mockSetFailed).not.toHaveBeenCalled();
     });
 
