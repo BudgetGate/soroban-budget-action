@@ -1,4 +1,6 @@
 // trend.ts draws a small SVG trend chart from history snapshots. It has no dependency.
+// Snapshots come from history.json as untyped JSON, so `any` is used where a field is read and
+// checked before use.
 
 function xmlEscape(value: unknown): string {
   return String(value)
@@ -9,14 +11,11 @@ function xmlEscape(value: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+// cpuOf reads cpu_instructions, the snapshot schema's name for the field (core SCHEMA.md). A
+// missing or null value is a gap, never 0.
 function cpuOf(fn: any): number | undefined {
-  if (!fn || typeof fn !== 'object') return undefined;
-  const candidates = [fn.cpuInstructions, fn.cpu_instructions, fn.cpu, fn.instructions, fn.cost, fn.CPUInstructions];
-  for (const c of candidates) {
-    if (typeof c === 'number' && Number.isFinite(c)) return c;
-    if (typeof c === 'string' && c.trim() !== '' && Number.isFinite(Number(c))) return Number(c);
-  }
-  return undefined;
+  const c = fn && typeof fn === 'object' ? fn.cpu_instructions : undefined;
+  return typeof c === 'number' && Number.isFinite(c) ? c : undefined;
 }
 
 export function renderTrendSvg(snapshots: unknown[]): string {
@@ -31,30 +30,20 @@ export function renderTrendSvg(snapshots: unknown[]): string {
   const series = new Map<string, (number | undefined)[]>();
   for (const snap of list) {
     const funcs = (snap && typeof snap === 'object' && Array.isArray((snap as any).functions)) ? (snap as any).functions : [];
-    const seen = new Set<string>();
     for (const fn of funcs) {
-      const name = fn && typeof fn === 'object' ? String(fn.name ?? fn.function ?? '') : '';
+      const name = fn && typeof fn === 'object' ? String(fn.name ?? '') : '';
       if (!name) continue;
       if (!series.has(name)) {
         series.set(name, new Array(list.length).fill(undefined));
         names.push(name);
       }
-      seen.add(name);
-    }
-    // ensure arrays length
-  }
-  for (const [name, arr] of series) {
-    if (arr.length !== list.length) {
-      const next = new Array(list.length).fill(undefined);
-      for (let i = 0; i < Math.min(arr.length, list.length); i++) next[i] = arr[i];
-      series.set(name, next);
     }
   }
   // fill values
   list.forEach((snap, i) => {
     const funcs = (snap && typeof snap === 'object' && Array.isArray((snap as any).functions)) ? (snap as any).functions : [];
     for (const fn of funcs) {
-      const name = fn && typeof fn === 'object' ? String(fn.name ?? fn.function ?? '') : '';
+      const name = fn && typeof fn === 'object' ? String(fn.name ?? '') : '';
       if (!name || !series.has(name)) continue;
       series.get(name)![i] = cpuOf(fn);
     }
@@ -122,7 +111,7 @@ export function renderTrendSvg(snapshots: unknown[]): string {
   const legend = names.map((name, idx) => {
     const color = colors[idx % colors.length];
     const y = margin.top + idx * 16;
-    return `<rect x="${width - margin.right - 120}" y="${y}" width="10" height="10" fill="${color}" /><text x="${width - margin.right - 106}" y="${y + 9}" font-size="11" fill="currentColor">${xmlEscape(name)}</text>`;
+    return `<rect x="${width - margin.right - 120}" y="${y}" width="10" height="10" fill="${color}" /><text x="${width - margin.right - 106}" y="${y + 9}" font-size="11" fill="#6b7280">${xmlEscape(name)}</text>`;
   }).join('\n');
 
   const title = 'Budget Gate trend';
@@ -131,7 +120,7 @@ export function renderTrendSvg(snapshots: unknown[]): string {
   <title id="title">${xmlEscape(title)}</title>
   <desc id="desc">CPU instructions per function over the last ${list.length} measurements. Gaps in the history are drawn as gaps.</desc>
   <rect width="100%" height="100%" fill="transparent" />
-  <g font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+  <g font-family="system-ui, sans-serif" font-size="11" fill="#6b7280">
     ${lines.join('\n    ')}
     ${legend}
   </g>

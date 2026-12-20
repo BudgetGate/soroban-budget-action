@@ -74,7 +74,7 @@ inputs:
     default: 'false'
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
-    required: false'
+    required: false
 
 outputs:
   regression_detected:
