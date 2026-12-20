@@ -63,17 +63,23 @@ describe('saving the snapshot', () => {
   const inputs = (overrides: Record<string, string> = {}) => (name: string) =>
     ({ 'github-token': 'fake-token', 'fixture-path': 'fixture.json', 'binary-path': './budget-core', 'baseline-path': 'baseline.json', ...overrides } as Record<string, string>)[name] ?? '';
   let repos: Record<string, jest.Mock>;
+  let git: Record<string, jest.Mock>;
   const push = () => {
     Object.defineProperty(github, 'context', {
       value: { payload: { repository: { default_branch: 'main' }, before: 'prevsha' }, repo: { owner: 'o', repo: 'r' }, sha: 'headsha', ref: 'refs/heads/main', eventName: 'push' },
       writable: true,
     });
     repos = {
-      getBranch: jest.fn().mockResolvedValue({ data: {} }),
+      getBranch: jest.fn().mockResolvedValue({ data: { commit: { sha: 'parentsha', commit: { tree: { sha: 'basetree' } } } } }),
       getContent: jest.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 })),
-      createOrUpdateFileContents: jest.fn().mockResolvedValue({ data: {} }),
     };
-    (github.getOctokit as jest.Mock).mockReturnValue({ paginate: mockPaginate, rest: { repos, git: {}, issues: {} } });
+    git = {
+      createTree: jest.fn().mockResolvedValue({ data: { sha: 'treesha' } }),
+      createCommit: jest.fn().mockResolvedValue({ data: { sha: 'commitsha' } }),
+      createRef: jest.fn().mockResolvedValue({ data: {} }),
+      updateRef: jest.fn().mockResolvedValue({ data: {} }),
+    };
+    (github.getOctokit as jest.Mock).mockReturnValue({ paginate: mockPaginate, rest: { repos, git, issues: {} } });
   };
   // core writes the given snapshot and exits with exitCode.
   const core_ = (data: unknown, exitCode = 0) => async () => {
@@ -92,7 +98,7 @@ describe('saving the snapshot', () => {
     await run();
 
     expect(mockSaveCache).toHaveBeenCalledWith([BASELINE_CACHE_PATH], `${BASELINE_CACHE_PREFIX}headsha`, undefined, true);
-    expect(repos.createOrUpdateFileContents).toHaveBeenCalled();
+    expect(git.updateRef).toHaveBeenCalled();
   });
 
   it.each([
@@ -106,7 +112,7 @@ describe('saving the snapshot', () => {
 
     expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^The snapshot new\\.json is not saved as the baseline or added to history\\.json: .*${reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*\\. The result of this run is not affected; the previous baseline stays\\.$`)));
     expect(mockSaveCache).not.toHaveBeenCalled();
-    expect(repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+    expect(git.updateRef).not.toHaveBeenCalled();
     expect(mockSetFailed).not.toHaveBeenCalled();
   });
 
@@ -150,7 +156,7 @@ describe('saving the snapshot', () => {
 
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining(reason));
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Repair it in a commit on budgetgate-history (it must stay {"snapshots": [...]}, oldest first), or delete it to start a new history; until then nothing is added.'));
-    expect(repos.createOrUpdateFileContents).not.toHaveBeenCalled();
+    expect(git.updateRef).not.toHaveBeenCalled();
     expect(mockSaveCache).toHaveBeenCalled();
   });
 

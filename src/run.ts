@@ -4,12 +4,18 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveBaseline, saveBaseline } from './baseline';
-import { COMMENT_MARKER, CommentDetails, commentFooter, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment } from './comment';
+import { CommentDetails, commentFooter, commentHeading, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment, validateCommentId } from './comment';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
 import { checkSnapshotFile, countFunctions, FEWER_FUNCTIONS_SHARE } from './snapshot';
+
+// isTruthy accepts the spellings users put in workflow YAML for a boolean input.
+export function isTruthy(value: string): boolean {
+  const v = (value ?? '').trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+}
 
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
@@ -66,10 +72,69 @@ export function parseExecute(value: string): boolean {
 }
 
 
-// isTruthy accepts the spellings users put in workflow YAML for a boolean input.
-export function isTruthy(value: string): boolean {
-  const v = (value ?? '').trim().toLowerCase();
-  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+function writeReportFile(reportPath: string, report: string): void {
+  if (!reportPath) return;
+  fs.writeFileSync(reportPath, report.endsWith('\n') ? report : `${report}\n`);
+}
+
+// resolveWorkflowRunPr finds the pull request from fields GitHub controls, never only from the
+// artifact or its name. workflow_run.pull_requests is empty for fork pull requests, so fall back
+// to the open PR for the run's head branch and, if needed, the pull requests for its commit.
+async function resolveWorkflowRunPr(token: string, inputPr: string): Promise<number> {
+  const payload = github.context.payload;
+  const workflowRun = payload.workflow_run;
+  let trusted: number | undefined;
+  if (payload.pull_request?.number) {
+    trusted = payload.pull_request.number;
+  } else if (workflowRun) {
+    const listed = Array.isArray(workflowRun.pull_requests) ? workflowRun.pull_requests : [];
+    const fromPayload = listed.find((p: any) => typeof p?.number === 'number');
+    if (fromPayload) {
+      trusted = fromPayload.number;
+    } else {
+      const octokit = github.getOctokit(token);
+      const { owner, repo } = github.context.repo;
+      const headRepo = workflowRun.head_repository?.full_name;
+      const headBranch = workflowRun.head_branch;
+      let matches: any[] = [];
+      if (headRepo && headBranch) {
+        const headOwner = String(headRepo).split('/')[0];
+        const result = await octokit.rest.pulls.list({
+          owner,
+          repo,
+          state: 'open',
+          head: `${headOwner}:${headBranch}`,
+          per_page: 100,
+        });
+        matches = (result.data || []).filter((p: any) =>
+          String(p?.head?.ref || '') === String(headBranch) &&
+          String(p?.head?.repo?.full_name || '').toLowerCase() === String(headRepo).toLowerCase());
+      }
+      if (matches.length === 0 && workflowRun.head_sha) {
+        const result = await octokit.rest.repos.listPullRequestsAssociatedWithCommit({
+          owner,
+          repo,
+          commit_sha: workflowRun.head_sha,
+        });
+        matches = (result.data || []).filter((p: any) =>
+          p?.state === 'open' && (!headBranch || String(p?.head?.ref || '') === String(headBranch)));
+      }
+      if (matches.length === 1) {
+        trusted = matches[0].number;
+      } else if (matches.length > 1) {
+        throw new Error(`Found more than one open pull request for workflow run ${workflowRun.id}; cannot choose one`);
+      } else {
+        throw new Error(`Could not find an open pull request for workflow run ${workflowRun.id} (${headRepo || 'unknown'}:${headBranch || 'unknown'})`);
+      }
+    }
+  }
+  if (!trusted) {
+    throw new Error('post-comment needs a workflow_run or pull_request payload to identify the pull request');
+  }
+  if (inputPr && String(inputPr) !== String(trusted)) {
+    throw new Error(`report pr-number ${inputPr} does not match the workflow run's pull request ${trusted}`);
+  }
+  return trusted;
 }
 
 export async function run(): Promise<void> {
@@ -87,6 +152,9 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
+    const badgeEnabled = isTruthy(core.getInput('badge'));
+    const trendEnabled = isTruthy(core.getInput('trend-chart'));
+    const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation'));
     const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
     const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
     const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
@@ -101,6 +169,9 @@ export async function run(): Promise<void> {
     const issueOnRegression = core.getInput('issue-on-regression').trim().toLowerCase() === 'true';
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const commentId = validateCommentId(core.getInput('comment-id'));
+    const postComment = isTruthy(core.getInput('post-comment'));
+    const reportPath = core.getInput('report-path');
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -114,11 +185,31 @@ export async function run(): Promise<void> {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
 
+    if (postComment) {
+      if (!reportPath) {
+        throw new Error('post-comment needs report-path');
+      }
+      const text = fs.readFileSync(reportPath, 'utf8');
+      const prNumber = await resolveWorkflowRunPr(token, core.getInput('pr-number'));
+      // Never trust comments or a heading coming from the artifact: strip any HTML comments and
+      // add our own marker and heading for this comment id.
+      const withoutComments = text.replace(/<!--[\s\S]*?-->/g, '');
+      const cleaned = withoutComments.replace(/^\s*### 📊 Soroban Resource Budget Report(?:: [A-Za-z0-9._-]+)?\s*\n?/, '').trim();
+      if (!cleaned) {
+        throw new Error(`report file ${reportPath} has no report text`);
+      }
+      const limited = cleaned.length > 65000 ? `${cleaned.slice(0, 65000)}\n\n…truncated` : cleaned;
+      const report = `${commentMarker(commentId)}\n${commentHeading(commentId)}\n\n${limited}`;
+      await upsertReportComment(token, report, commentId, prNumber);
+      core.info(`Posted report from ${reportPath} to pull request #${prNumber}.`);
+      return;
+    }
+
     // Default binary-version comes from action.yml (0.2.8, the tested core).
     // Download binary if version is specified
     const useRelease = Boolean(binaryVersion && !binaryPath);
     if (useRelease) {
-      binaryPath = await downloadCore(binaryVersion);
+      binaryPath = await downloadCore(binaryVersion, { verifyAttestation: verifyAttestationEnabled, githubToken: token });
     } else if (!binaryPath) {
       binaryPath = './budget-core';
     }
@@ -144,7 +235,7 @@ export async function run(): Promise<void> {
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
     if (github.context.payload.pull_request && commentMode === 'always') {
-      await markCommentInProgress(token);
+      await markCommentInProgress(token, { commitSha: github.context.sha, coreVersion }, commentId);
     }
 
     const baseline = await resolveBaseline(baselinePath, token, releaseBaseline);
@@ -197,9 +288,11 @@ export async function run(): Promise<void> {
       core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      await writeSummary(failedRunComment(exitCode, details));
+      const failedReport = failedRunComment(exitCode, details, commentId);
+      await writeSummary(failedReport);
+      writeReportFile(reportPath, failedReport);
       try {
-        await upsertReportComment(token, failedRunComment(exitCode, details));
+        await upsertReportComment(token, failedReport, commentId);
       } catch (e) {
         core.warning(`Could not update the PR comment: ${e}`);
       }
@@ -264,14 +357,21 @@ export async function run(): Promise<void> {
     // PR history (#119): read the previous comment's hidden data and append this run.
     let historySection = '';
     let historyHidden = '';
-    if (github.context.payload.pull_request) {
+        if (github.context.payload.pull_request) {
       let previous: ReturnType<typeof parsePrHistory> = [];
       try {
         const octokit = github.getOctokit(token);
         const issue = { owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: github.context.payload.pull_request.number };
         const comments = await octokit.paginate(octokit.rest.issues.listComments, { ...issue, per_page: 100 });
         const isOwn = await ownCommentMatcher(octokit);
-        const own = (comments as any[]).find((c) => c.body?.includes(COMMENT_MARKER) && isOwn(c));
+        const marker = commentMarker(commentId);
+        const own = (comments as any[])
+          .filter((c) => c.body?.includes(marker) && isOwn(c))
+          .sort((a, b) => {
+            const ta = a.created_at ? Date.parse(a.created_at) : 0;
+            const tb = b.created_at ? Date.parse(b.created_at) : 0;
+            return ta !== tb ? tb - ta : (b.id || 0) - (a.id || 0);
+          })[0];
         if (own?.body) previous = parsePrHistory(own.body);
       } catch {
         previous = [];
@@ -296,11 +396,12 @@ export async function run(): Promise<void> {
       historyHidden = `<!-- budgetgate-pr-history:${JSON.stringify(merged)} -->`;
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
-    const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-    const report = `${COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
+          const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
+      const report = `${commentMarker(commentId)}\n${commentHeading(commentId)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
 
-    // The job summary shows the report on every run, including where a comment cannot be posted.
-    await writeSummary(report);
+      // The job summary shows the report on every run, including where a comment cannot be posted.
+      await writeSummary(report);
+      writeReportFile(reportPath, report);
 
     // Optional Checks API report (#133).
     if (checkName && token) {
@@ -332,11 +433,11 @@ export async function run(): Promise<void> {
       // not fail the check: the result is decided by core's exit code below.
       let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
-        shouldComment = await reportChanged(token, report);
+        shouldComment = await reportChanged(token, report, commentId);
       }
       if (shouldComment) {
         try {
-          await upsertReportComment(token, report);
+          await upsertReportComment(token, report, commentId);
         } catch (e) {
           core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
         }
@@ -381,8 +482,9 @@ export async function run(): Promise<void> {
       }
       // A bad baseline would affect every later pull request, so the snapshot is checked first
       // (#199). This run's result is already decided and does not change.
+      const isMergeGroup = github.context.eventName === 'merge_group' || Boolean(github.context.payload.merge_group);
       const snapshotCheck = checkSnapshotFile(snapshotPath);
-      const saving = shouldSaveBaseline(saveOn, baselineBranchList);
+      const saving = !isMergeGroup && shouldSaveBaseline(saveOn, baselineBranchList);
       if (saving && !snapshotCheck.ok) {
         core.warning(`The snapshot ${snapshotPath} is not saved as the baseline${historyBranch && isDefaultBranchPush() ? ` or added to ${HISTORY_FILE}` : ''}: ${snapshotCheck.reason}. The result of this run is not affected; the previous baseline stays.`);
       } else if (saving && snapshotCheck.ok) {
@@ -393,7 +495,12 @@ export async function run(): Promise<void> {
         await saveBaseline(snapshotPath);
         if (historyBranch && isDefaultBranchPush()) {
           try {
-            await appendToHistory(token, historyBranch, snapshotPath);
+            await appendToHistory(token, historyBranch, snapshotPath, {
+              badge: badgeEnabled,
+              trend: trendEnabled,
+              hasRegression,
+              execute,
+            });
           } catch (e) {
             core.warning(`Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch}: ${e}`);
           }
