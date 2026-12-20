@@ -30,5 +30,9 @@ export const es: Partial<ReportMessages> = {
   baselineMetaLine: 'Commit de línea base: `{commit}`, antigüedad: {ageText}.',
   baselineStaleHint: ' Sugerencia: ejecuta el flujo en la rama principal para actualizar la línea base.',
   overrideAcceptedNote: '\n\n> Aceptado mediante la etiqueta `{label}`{by}{at}.',
+  overrideBy: ' por {who}',
+  overrideAt: ' el {when}',
+  ageDay: '{n} día',
+  ageDays: '{n} días',
   unknown: 'desconocido',
 };

@@ -7,7 +7,7 @@ jobs:
   budget:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -22,7 +22,8 @@ jobs:
 
       - name: Run Soroban Budget Guard
         id: budget
-        uses: BudgetGate/soroban-budget-action@v0
+        # skip needs the first release after v0.2.4.
+        uses: BudgetGate/soroban-budget-action@v0.2.4
         with:
           skip: ${{ steps.changes.outputs.run != 'true' }}
           fixture-path: budget-fixture.json

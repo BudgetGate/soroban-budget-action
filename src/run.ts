@@ -269,7 +269,7 @@ export async function run(): Promise<void> {
       const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : formatMessage(language, 'unknown');
       const ms = generatedRaw ? Date.parse(generatedRaw) : NaN;
       const ageDays = Number.isFinite(ms) ? Math.floor((Date.now() - ms) / 86400000) : NaN;
-      const ageText = Number.isFinite(ageDays) ? `${ageDays} day${ageDays === 1 ? '' : 's'}` : formatMessage(language, 'unknown');
+      const ageText = Number.isFinite(ageDays) ? formatMessage(language, ageDays === 1 ? 'ageDay' : 'ageDays', { n: ageDays }) : formatMessage(language, 'unknown');
       let line = formatMessage(language, 'baselineMetaLine', { commit, ageText });
       if (Number.isFinite(ageDays) && ageDays > 7) {
         line += formatMessage(language, 'baselineStaleHint');
@@ -375,8 +375,8 @@ export async function run(): Promise<void> {
     const overrideNote = acceptedOverride
       ? formatMessage(language, 'overrideAcceptedNote', {
           label: overrideLabel,
-          by: acceptedBy ? ` by ${acceptedBy}` : '',
-          at: acceptedAt ? ` on ${acceptedAt}` : '',
+          by: acceptedBy ? formatMessage(language, 'overrideBy', { who: acceptedBy }) : '',
+          at: acceptedAt ? formatMessage(language, 'overrideAt', { when: acceptedAt }) : '',
         })
       : '';
     const note = baseline.note ? `${baseline.note}\n\n` : '';

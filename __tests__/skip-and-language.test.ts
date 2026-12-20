@@ -34,6 +34,9 @@ describe('i18n language support', () => {
 
   it('has complete Spanish translations and falls back to English if missing', () => {
     expect(missingTranslations('es')).toEqual([]);
+    expect(formatMessage('es', 'ageDays', { n: 3 })).toBe('3 días');
+    expect(formatMessage('en', 'ageDay', { n: 1 })).toBe('1 day');
+    expect(formatMessage('es', 'overrideBy', { who: 'ana' })).toBe(' por ana');
     expect(formatMessage('es', 'heading')).toContain('Informe de Presupuesto');
     expect(commentHeading(undefined, 'es')).toContain('Informe de Presupuesto');
   });

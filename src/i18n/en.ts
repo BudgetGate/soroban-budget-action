@@ -21,6 +21,10 @@ export interface ReportMessages {
   baselineMetaLine: string;
   baselineStaleHint: string;
   overrideAcceptedNote: string;
+  overrideBy: string;
+  overrideAt: string;
+  ageDay: string;
+  ageDays: string;
   unknown: string;
 }
 
@@ -54,5 +58,9 @@ export const en: ReportMessages = {
   baselineMetaLine: 'Baseline commit: `{commit}`, age: {ageText}.',
   baselineStaleHint: ' Hint: run the workflow on default-branch pushes to refresh the baseline.',
   overrideAcceptedNote: '\n\n> Accepted via label `{label}`{by}{at}.',
+  overrideBy: ' by {who}',
+  overrideAt: ' on {when}',
+  ageDay: '{n} day',
+  ageDays: '{n} days',
   unknown: 'unknown',
 };
