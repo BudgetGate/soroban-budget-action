@@ -132,3 +132,13 @@ See [SECURITY.md](SECURITY.md).
 ## License
 
 [MIT](LICENSE)
+
+### Skipping measurement (`skip`)
+
+Pass `skip: true` (for example from a previous path-filter step; see [examples/skip-docs-only.yml](./examples/skip-docs-only.yml)) to end the step early without measuring or saving a baseline. The job summary notes the skipped commit, `outputs.result` is set to `skipped`, and any existing BudgetGate PR comment is updated so it does not leave an earlier commit's pass/fail status looking current.
+
+Commit messages are intentionally not read by the Action itself because pull request authors control commit messages and could otherwise bypass a required check silently.
+
+### Report language (`language`)
+
+Set `language` (`en` or `es`, default `en`) to translate the Action's own heading, notes, and footer. Core's resource table and workflow logs remain in English. Unknown language values fail with the list of available languages.
