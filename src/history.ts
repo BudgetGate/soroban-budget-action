@@ -28,28 +28,55 @@ export function parseHistoryLimit(value: string): number {
   return parsed;
 }
 
-// appendToHistory adds the snapshot to HISTORY_FILE on the history branch. A missing branch is
+// validateHistoryFile ensures the path stays inside the history branch root and is safe on Windows and in URLs.
+export function validateHistoryFile(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return HISTORY_FILE;
+  if (trimmed.startsWith('/')) {
+    throw new Error(`Invalid history-file "${raw}": path must be relative to the branch root (remove leading "/").`);
+  }
+  if (trimmed.includes('\\')) {
+    throw new Error(`Invalid history-file "${raw}": use "/" instead of "\\" for subfolders.`);
+  }
+  if (/[<>:"|?*]/.test(trimmed) || [...trimmed].some((ch) => ch.charCodeAt(0) < 32)) {
+    throw new Error(`Invalid history-file "${raw}": contains characters not allowed on Windows (< > : " | ? * or control characters).`);
+  }
+  if (/[\s#%]/.test(trimmed)) {
+    throw new Error(`Invalid history-file "${raw}": must not contain whitespace, "#", or "%" so it works cleanly in URLs.`);
+  }
+  const segments = trimmed.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') {
+      throw new Error(`Invalid history-file "${raw}": path must not contain empty, ".", or ".." segments.`);
+    }
+  }
+  return trimmed;
+}
+
+// appendToHistory adds the snapshot to historyFile on the history branch. A missing branch is
 // created with no parent commit, so it shares no history with the code branches.
 export interface HistoryWriteOptions {
   badge?: boolean;
   trend?: boolean;
   hasRegression?: boolean;
   execute?: boolean;
+  historyFile?: string;
   limit?: number;
 }
 
-export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions | number = {}): Promise<void> {
-  const opts: HistoryWriteOptions = typeof options === 'number' ? { limit: options } : options;
+export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions | string | number = {}): Promise<void> {
+  const opts: HistoryWriteOptions = typeof options === 'string' ? { historyFile: options } : typeof options === 'number' ? { limit: options } : options;
+  const targetFile = validateHistoryFile(opts.historyFile || HISTORY_FILE);
   const snapshot: unknown = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
   // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
   // file sha, 422 for a branch that now exists), so it reads the history again and retries.
   for (let attempt = 1; ; attempt++) {
     try {
-      await writeHistory(token, branch, snapshot, opts);
+      await writeHistory(token, branch, snapshot, { ...opts, historyFile: targetFile });
       return;
     } catch (e) {
       if (!isWriteConflict(e) || attempt >= HISTORY_WRITE_ATTEMPTS) throw e;
-      core.info(`${HISTORY_FILE} on ${branch} changed while it was being updated; retrying (attempt ${attempt + 1} of ${HISTORY_WRITE_ATTEMPTS}).`);
+      core.info(`${targetFile} on ${branch} changed while it was being updated; retrying (attempt ${attempt + 1} of ${HISTORY_WRITE_ATTEMPTS}).`);
     }
   }
 }
@@ -72,6 +99,7 @@ function isWriteConflict(e: unknown): boolean {
 // If the branch moves before the ref update, the whole write is retried from the new head, so
 // the files never disagree about which snapshot they describe.
 async function writeHistory(token: string, branch: string, snapshot: unknown, options: HistoryWriteOptions = {}): Promise<void> {
+  const historyFile = options.historyFile || HISTORY_FILE;
   const limit = options.limit ?? HISTORY_LIMIT;
   const badgeContent = options.badge ? badgeJson(options.hasRegression === true, options.execute === true) : undefined;
   const writeBadge = options.badge === true;
@@ -94,9 +122,9 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
   let snapshots: unknown[] = [];
   if (branchExists) {
     try {
-      const existing = await octokit.rest.repos.getContent({ owner, repo, path: HISTORY_FILE, ref: branch });
+      const existing = await octokit.rest.repos.getContent({ owner, repo, path: historyFile, ref: branch });
       if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
-        throw new Error(`${HISTORY_FILE} on ${branch} is not a file`);
+        throw new Error(`${historyFile} on ${branch} is not a file`);
       }
       // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
       // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
@@ -108,7 +136,7 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
       const parsed: unknown = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
       const list = typeof parsed === 'object' && parsed !== null ? (parsed as { snapshots?: unknown }).snapshots : undefined;
       if (!Array.isArray(list)) {
-        throw new Error(`${HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
+        throw new Error(`${historyFile} on ${branch} has no "snapshots" array; not overwriting it`);
       }
       snapshots = list;
     } catch (e) {
@@ -126,7 +154,7 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
   snapshots = combined.slice(-limit);
   const droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
   const treeEntries: any[] = [
-    { path: HISTORY_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` },
+    { path: historyFile, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` },
   ];
   if (writeBadge && badgeContent) {
     treeEntries.push({ path: BADGE_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify(badgeContent, null, 2)}\n` });
@@ -152,13 +180,13 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
   if (branchExists) {
     await octokit.rest.git.updateRef({ owner, repo, ref: `heads/${branch}`, sha: commit.data.sha, force: false });
     core.info(replaces
-      ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
-      : `Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
+      ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${historyFile} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
+      : `Added the snapshot to ${historyFile} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
     if (writeBadge) core.info(`Updated ${BADGE_FILE} on ${branch}.`);
     if (options.trend) core.info(`Updated ${TREND_FILE} on ${branch}.`);
   } else {
     await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
-    core.info(`Created branch ${branch} with ${HISTORY_FILE} (${snapshots.length} snapshot).`);
+    core.info(`Created branch ${branch} with ${historyFile} (${snapshots.length} snapshot).`);
   }
 }
 

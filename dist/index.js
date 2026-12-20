@@ -49733,6 +49733,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_MAX_LIMIT = exports.HISTORY_LIMIT = exports.HISTORY_FILE = exports.TREND_FILE = exports.BADGE_FILE = void 0;
 exports.parseHistoryLimit = parseHistoryLimit;
+exports.validateHistoryFile = validateHistoryFile;
 exports.appendToHistory = appendToHistory;
 exports.canWriteHistory = canWriteHistory;
 const core = __importStar(__nccwpck_require__(37484));
@@ -49761,20 +49762,46 @@ function parseHistoryLimit(value) {
     }
     return parsed;
 }
+// validateHistoryFile ensures the path stays inside the history branch root and is safe on Windows and in URLs.
+function validateHistoryFile(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed)
+        return exports.HISTORY_FILE;
+    if (trimmed.startsWith('/')) {
+        throw new Error(`Invalid history-file "${raw}": path must be relative to the branch root (remove leading "/").`);
+    }
+    if (trimmed.includes('\\')) {
+        throw new Error(`Invalid history-file "${raw}": use "/" instead of "\\" for subfolders.`);
+    }
+    if (/[<>:"|?*]/.test(trimmed) || [...trimmed].some((ch) => ch.charCodeAt(0) < 32)) {
+        throw new Error(`Invalid history-file "${raw}": contains characters not allowed on Windows (< > : " | ? * or control characters).`);
+    }
+    if (/[\s#%]/.test(trimmed)) {
+        throw new Error(`Invalid history-file "${raw}": must not contain whitespace, "#", or "%" so it works cleanly in URLs.`);
+    }
+    const segments = trimmed.split('/');
+    for (const seg of segments) {
+        if (!seg || seg === '.' || seg === '..') {
+            throw new Error(`Invalid history-file "${raw}": path must not contain empty, ".", or ".." segments.`);
+        }
+    }
+    return trimmed;
+}
 async function appendToHistory(token, branch, snapshotPath, options = {}) {
-    const opts = typeof options === 'number' ? { limit: options } : options;
+    const opts = typeof options === 'string' ? { historyFile: options } : typeof options === 'number' ? { limit: options } : options;
+    const targetFile = validateHistoryFile(opts.historyFile || exports.HISTORY_FILE);
     const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
     // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
     // file sha, 422 for a branch that now exists), so it reads the history again and retries.
     for (let attempt = 1;; attempt++) {
         try {
-            await writeHistory(token, branch, snapshot, opts);
+            await writeHistory(token, branch, snapshot, { ...opts, historyFile: targetFile });
             return;
         }
         catch (e) {
             if (!isWriteConflict(e) || attempt >= HISTORY_WRITE_ATTEMPTS)
                 throw e;
-            core.info(`${exports.HISTORY_FILE} on ${branch} changed while it was being updated; retrying (attempt ${attempt + 1} of ${HISTORY_WRITE_ATTEMPTS}).`);
+            core.info(`${targetFile} on ${branch} changed while it was being updated; retrying (attempt ${attempt + 1} of ${HISTORY_WRITE_ATTEMPTS}).`);
         }
     }
 }
@@ -49793,6 +49820,7 @@ function isWriteConflict(e) {
 // If the branch moves before the ref update, the whole write is retried from the new head, so
 // the files never disagree about which snapshot they describe.
 async function writeHistory(token, branch, snapshot, options = {}) {
+    const historyFile = options.historyFile || exports.HISTORY_FILE;
     const limit = options.limit ?? exports.HISTORY_LIMIT;
     const badgeContent = options.badge ? badgeJson(options.hasRegression === true, options.execute === true) : undefined;
     const writeBadge = options.badge === true;
@@ -49815,9 +49843,9 @@ async function writeHistory(token, branch, snapshot, options = {}) {
     let snapshots = [];
     if (branchExists) {
         try {
-            const existing = await octokit.rest.repos.getContent({ owner, repo, path: exports.HISTORY_FILE, ref: branch });
+            const existing = await octokit.rest.repos.getContent({ owner, repo, path: historyFile, ref: branch });
             if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
-                throw new Error(`${exports.HISTORY_FILE} on ${branch} is not a file`);
+                throw new Error(`${historyFile} on ${branch} is not a file`);
             }
             // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
             // to 100 MB. 200 snapshots of a contract with about 20 functions reach 1 MB.
@@ -49829,7 +49857,7 @@ async function writeHistory(token, branch, snapshot, options = {}) {
             const parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
             const list = typeof parsed === 'object' && parsed !== null ? parsed.snapshots : undefined;
             if (!Array.isArray(list)) {
-                throw new Error(`${exports.HISTORY_FILE} on ${branch} has no "snapshots" array; not overwriting it`);
+                throw new Error(`${historyFile} on ${branch} has no "snapshots" array; not overwriting it`);
             }
             snapshots = list;
         }
@@ -49848,7 +49876,7 @@ async function writeHistory(token, branch, snapshot, options = {}) {
     snapshots = combined.slice(-limit);
     const droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
     const treeEntries = [
-        { path: exports.HISTORY_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` },
+        { path: historyFile, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` },
     ];
     if (writeBadge && badgeContent) {
         treeEntries.push({ path: exports.BADGE_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify(badgeContent, null, 2)}\n` });
@@ -49872,8 +49900,8 @@ async function writeHistory(token, branch, snapshot, options = {}) {
     if (branchExists) {
         await octokit.rest.git.updateRef({ owner, repo, ref: `heads/${branch}`, sha: commit.data.sha, force: false });
         core.info(replaces
-            ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${exports.HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
-            : `Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
+            ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${historyFile} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
+            : `Added the snapshot to ${historyFile} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
         if (writeBadge)
             core.info(`Updated ${exports.BADGE_FILE} on ${branch}.`);
         if (options.trend)
@@ -49881,7 +49909,7 @@ async function writeHistory(token, branch, snapshot, options = {}) {
     }
     else {
         await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
-        core.info(`Created branch ${branch} with ${exports.HISTORY_FILE} (${snapshots.length} snapshot).`);
+        core.info(`Created branch ${branch} with ${historyFile} (${snapshots.length} snapshot).`);
     }
 }
 // commitShaOf reads a snapshot's top-level commit_sha, or '' when it has none.
@@ -50305,6 +50333,7 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         let binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
+        const historyFile = (0, history_1.validateHistoryFile)(core.getInput('history-file') || history_1.HISTORY_FILE);
         const historyLimit = (0, history_1.parseHistoryLimit)(core.getInput('history-limit'));
         const badgeEnabled = isTruthy(core.getInput('badge'));
         const trendEnabled = isTruthy(core.getInput('trend-chart'));
@@ -50693,11 +50722,14 @@ async function run() {
                             trend: trendEnabled,
                             hasRegression,
                             execute,
+                            historyFile,
                             limit: historyLimit,
                         });
+                        const fileUrl = `${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/blob/${historyBranch}/${historyFile}`;
+                        await core.summary?.addRaw?.(`History updated: [\`${historyFile}\`](${fileUrl}) on \`${historyBranch}\`\n`, true).write?.();
                     }
                     catch (e) {
-                        core.warning(`Could not add the snapshot to ${history_1.HISTORY_FILE} on ${historyBranch}: ${e}`);
+                        core.warning(`Could not add the snapshot to ${historyFile} on ${historyBranch}: ${e}`);
                     }
                 }
             }

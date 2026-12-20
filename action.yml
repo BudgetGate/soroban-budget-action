@@ -1,6 +1,10 @@
 name: 'Soroban Resource Budget Guard'
-description: 'Automated CI-native tracking of Soroban smart contract resource costs.'
+description: 'Track Soroban contract CPU instructions, read/write bytes and footprint entries in CI, and fail on regressions.'
 author: 'BudgetGate'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
 
 inputs:
   github-token:
@@ -32,8 +36,12 @@ inputs:
     required: false
     default: 'false'
   history-branch:
-    description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
+    description: 'Branch to keep history JSON files on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  history-file:
+    description: 'Path of the history JSON file on history-branch (e.g. contracts/token/history.json). Defaults to history.json'
+    required: false
+    default: 'history.json'
   history-limit:
     description: 'Maximum number of snapshots to keep in history.json (whole number from 1 to 2000, default 200)'
     required: false

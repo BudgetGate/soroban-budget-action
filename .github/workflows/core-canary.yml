@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.12'
 
@@ -24,7 +24,7 @@ jobs:
           git clone --depth 1 https://github.com/BudgetGate/soroban-budget-core.git /tmp/core
           cd /tmp/core
           go build -o /tmp/budget-core .
-          echo "CORE_COMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+          echo "CORE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -47,7 +47,6 @@ jobs:
         with:
           binary-path: /tmp/budget-core
           fixture-path: budget/fixture.json
-          network: testnet
 
       - name: Report likely cause of failure
         if: steps.run.outcome == 'failure'
