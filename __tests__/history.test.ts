@@ -296,7 +296,7 @@ describe('soroban-budget-action', () => {
         repos.getContent.mockResolvedValue(existingHistory([]));
       });
 
-      it('warns early with the permissions fix and skips the write when the token cannot push', async () => {
+      it('warns early with the permissions fix and still tries the write when the token cannot push', async () => {
         repos.get = jest.fn().mockResolvedValue({ data: { permissions: { push: false, pull: true } } });
 
         await run();
@@ -304,7 +304,8 @@ describe('soroban-budget-action', () => {
         expect(repos.get).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo' });
         expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('permissions: contents: write'));
         expect(repos.get.mock.invocationCallOrder[0]).toBeLessThan(mockExec.mock.invocationCallOrder[0]);
-        expect(git.updateRef).not.toHaveBeenCalled();
+        // The probe is not verified for every token type, so the write is tried anyway.
+        expect(git.updateRef).toHaveBeenCalled();
         expect(mockSetFailed).not.toHaveBeenCalled();
       });
 

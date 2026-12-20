@@ -228,10 +228,10 @@ export async function run(): Promise<void> {
 
     // Warn before measuring when the history write is bound to fail (#74). Only checked when the
     // history would be written, so the common case makes no extra API call.
-    let historyWritable: boolean | undefined;
+    // The write is still tried: the probe is not verified for every token type, and the write's
+    // own warning stays the safety net.
     if (historyBranch && token && isDefaultBranchPush()) {
-      historyWritable = await canWriteHistory(token);
-      if (historyWritable === false) {
+      if ((await canWriteHistory(token)) === false) {
         core.warning(`history-branch is set to ${historyBranch}, but the token cannot write to this repository, so ${HISTORY_FILE} will not be updated. Grant it in the workflow: permissions: contents: write`);
       }
     }
@@ -519,7 +519,7 @@ export async function run(): Promise<void> {
       const isMergeGroup = github.context.eventName === 'merge_group' || Boolean(github.context.payload.merge_group);
       if (!isMergeGroup && shouldSaveBaseline(saveOn, baselineBranchList)) {
         await saveBaseline(snapshotPath);
-        if (historyBranch && isDefaultBranchPush() && historyWritable !== false) {
+        if (historyBranch && isDefaultBranchPush()) {
           try {
             await appendToHistory(token, historyBranch, snapshotPath, {
               badge: badgeEnabled,
