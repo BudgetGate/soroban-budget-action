@@ -197,6 +197,50 @@ describe('soroban-budget-action', () => {
       });
     });
 
+    it('uses the merge group base commit and never saves a baseline on merge_group even when save-on names it', async () => {
+      // Real merge_group webhook shape: base_sha is the group's parent commit and there is no pull_request.
+      Object.defineProperty(github, 'context', {
+        value: {
+          payload: {
+            merge_group: {
+              head_sha: 'mergehead',
+              head_ref: 'refs/heads/gh-readonly-queue/main/pr-7-abc',
+              base_sha: 'groupbasesha',
+              base_ref: 'refs/heads/main',
+              head_commit: { id: 'mergehead' },
+            },
+            repository: { default_branch: 'main' },
+          },
+          repo: { owner: 'test-owner', repo: 'test-repo' },
+          sha: 'mergehead',
+          ref: 'refs/heads/gh-readonly-queue/main/pr-7-abc',
+          eventName: 'merge_group',
+          serverUrl: 'https://github.com',
+          runId: 987,
+        },
+        writable: true,
+      });
+      mockGetInput.mockImplementation(inputs({
+        'save-on': 'merge_group',
+        'baseline-branches': '*',
+        'history-branch': 'budgetgate-history',
+      }));
+      mockRestoreCache.mockResolvedValue(`${BASELINE_CACHE_PREFIX}groupbasesha`);
+      mockExec.mockImplementation(async (cmd, args, options) => {
+        fs.writeFileSync('new.json', EMPTY);
+        options?.listeners?.stdout?.(Buffer.from('merge group report'));
+        return 0;
+      });
+
+      await run();
+
+      expect(mockRestoreCache).toHaveBeenCalledWith([BASELINE_CACHE_PATH], `${BASELINE_CACHE_PREFIX}groupbasesha`, [BASELINE_CACHE_PREFIX], undefined, true);
+      expect(baselineArg()).toBe(BASELINE_CACHE_PATH);
+      expect(mockSaveCache).not.toHaveBeenCalled();
+      expect(mockCreateComment).not.toHaveBeenCalled();
+      expect(core.summary.addRaw).toHaveBeenCalledWith(expect.stringContaining('merge group report'));
+    });
+
     describe('on a push', () => {
       const push = (ref: string) => {
         Object.defineProperty(github, 'context', {
