@@ -5,6 +5,7 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { findTokenLeaks } from './token-sweep';
 import { mockCreateComment, mockDeleteComment, mockListComments, mockPaginate, mockRestoreCache, mockSaveCache, mockSummary, mockUpdateComment } from './mocks';
 
 jest.mock('@actions/cache');
@@ -28,6 +29,10 @@ beforeEach(() => {
   // Each test runs in its own empty directory: the Action reads and writes baseline files.
   originalCwd = process.cwd();
   process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), 'budgetgate-action-')));
+  // The Action checks that the fixture or snapshot it is given exists before running core (#68).
+  // Core is mocked, so these only need to exist; a test that is about them writes its own.
+  fs.writeFileSync('fixture.json', '{"calls":[]}');
+  fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
 
   // No cached baseline unless a test says otherwise.
   mockRestoreCache.mockResolvedValue(undefined);
@@ -77,4 +82,9 @@ beforeEach(() => {
 
 afterEach(() => {
   process.chdir(originalCwd);
+  // No test may let the token reach a log, an output, core's argv, a comment or a file (#70).
+  // Thrown rather than expect()ed: afterEach is not a test block (jest/no-standalone-expect), and a
+  // throw here still fails the test that leaked.
+  const leaks = findTokenLeaks();
+  if (leaks.length > 0) throw new Error(`The token leaked (#70):\n${leaks.join('\n')}`);
 });

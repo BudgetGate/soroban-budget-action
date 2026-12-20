@@ -6,7 +6,7 @@ import * as github from '@actions/github';
 import * as core from '@actions/core';
 import { COMMENT_MARKER } from '../src/comment';
 import { run, sanitizeAnnotationText } from '../src/run';
-import { BOT, mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockDownloadTool, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache } from './helpers/mocks';
+import { BOT, mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockDownloadTool, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache, placeholderInputs } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   it('runs the binary successfully and posts a comment with no regression', async () => {
@@ -47,7 +47,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('does not treat report text as a regression when core exits 0', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
 
     mockExec.mockImplementation(async (cmd, args, options) => {
       if (options && options.listeners && options.listeners.stdout) {
@@ -63,7 +63,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('reports a regression when core exits 1 and comments on the PR', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
 
     mockExec.mockImplementation(async (cmd, args, options) => {
       if (options && options.listeners && options.listeners.stdout) {
@@ -82,7 +82,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('fails with a failed-run comment, not a regression, when core cannot compare', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
 
     // Core exits 2 on usage and runtime errors, with the reason on stderr and nothing on stdout.
     mockExec.mockImplementation(async (cmd, args, options) => {
@@ -111,7 +111,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('treats any other exit code as a failure, not a regression', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
     mockExec.mockResolvedValue(127);
 
     await run();
@@ -125,7 +125,7 @@ describe('soroban-budget-action', () => {
 
   it('catches and reports thrown errors', async () => {
     const errorMsg = 'Failed to execute binary';
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
     mockExec.mockRejectedValue(new Error(errorMsg));
 
     await run();
@@ -134,7 +134,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('fails when something other than an Error is thrown', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
     mockExec.mockRejectedValue('spawn budget-core ENOENT');
 
     await run();
@@ -175,7 +175,7 @@ describe('soroban-budget-action', () => {
       event('refs/heads/main', 'schedule');
       mockGetInput.mockImplementation(inputs({ 'save-on': 'push,schedule' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -188,7 +188,7 @@ describe('soroban-budget-action', () => {
       event('refs/heads/release/1.2', 'push');
       mockGetInput.mockImplementation(inputs({ 'baseline-branches': 'main,release/*' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -215,7 +215,7 @@ describe('soroban-budget-action', () => {
       });
       mockGetInput.mockImplementation(inputs({ 'save-on': 'pull_request', 'baseline-branches': '*' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -445,7 +445,7 @@ describe('soroban-budget-action', () => {
         });
         mockGetInput.mockImplementation(inputs({ 'history-branch': 'budgetgate-history' }));
         mockExec.mockImplementation(async () => {
-          fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+          fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f","cpu_instructions":1}]}');
           return 1;
         });
 
@@ -793,6 +793,48 @@ describe('soroban-budget-action', () => {
         expect(thirdBody).toContain('<summary>Full report (102 lines)</summary>');
         expect(thirdBody).toContain('**20 functions compared** — no regression detected.');
       });
+    });
+
+    it('warns on pull_request_target and blocks execute unless allow-unsafe-event is true', async () => {
+      const { checkUnsafeEvent } = require('../src/run');
+      const core = require('@actions/core');
+      const github = require('@actions/github');
+      const origEvent = github.context.eventName;
+      github.context.eventName = 'pull_request_target';
+      const warnSpy = jest.spyOn(core, 'warning').mockImplementation(() => {});
+      const infoSpy = jest.spyOn(core, 'info').mockImplementation(() => {});
+      try {
+        await checkUnsafeEvent(false, false);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('pull_request_target'));
+
+        await expect(checkUnsafeEvent(true, false)).rejects.toThrow('execute: true is blocked on pull_request_target');
+
+        warnSpy.mockClear();
+        await expect(checkUnsafeEvent(true, true)).resolves.toBeUndefined();
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('allow-unsafe-event=true'));
+      } finally {
+        github.context.eventName = origEvent;
+        warnSpy.mockRestore();
+        infoSpy.mockRestore();
+      }
+    });
+
+    it('warns on workflow_run and blocks execute unless allow-unsafe-event is true', async () => {
+      const { checkUnsafeEvent } = require('../src/run');
+      const core = require('@actions/core');
+      const github = require('@actions/github');
+      const origEvent = github.context.eventName;
+      github.context.eventName = 'workflow_run';
+      const warnSpy = jest.spyOn(core, 'warning').mockImplementation(() => {});
+      try {
+        await checkUnsafeEvent(false, false);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('workflow_run'));
+        await expect(checkUnsafeEvent(true, false)).rejects.toThrow('execute: true is blocked on workflow_run');
+      } finally {
+        github.context.eventName = origEvent;
+        warnSpy.mockRestore();
+      }
     });
   });
 });

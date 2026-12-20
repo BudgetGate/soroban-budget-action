@@ -1,0 +1,51 @@
+name: Budget Gate (use the result)
+
+# Reads the Action's result output in a second job, so a failure to measure (result: error) is
+# reported apart from a cost regression (result: regression). The budget job itself never fails
+# the workflow (continue-on-error); the decide job does. Outputs are strings, and a job passes a
+# step's output on through its own outputs:.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  budget:
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.budget.outputs.result }}
+      functions: ${{ steps.budget.outputs.functions_measured }}
+      baseline-found: ${{ steps.budget.outputs.baseline_found }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run Budget Gate
+        id: budget
+        continue-on-error: true
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/fixture.json
+          binary-version: '0.2.8'
+
+  decide:
+    needs: budget
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report what was measured
+        env:
+          RESULT: ${{ needs.budget.outputs.result }}
+          FUNCTIONS: ${{ needs.budget.outputs.functions }}
+          BASELINE_FOUND: ${{ needs.budget.outputs.baseline-found }}
+        run: |
+          echo "Budget Gate result: $RESULT, $FUNCTIONS functions, baseline found: $BASELINE_FOUND"
+      - name: Fail when Budget Gate could not measure
+        if: needs.budget.outputs.result == 'error'
+        run: |
+          echo "::error::Budget Gate could not measure (see the budget job's log); this is not a cost regression."
+          exit 1
+      - name: Fail on a cost regression
+        if: needs.budget.outputs.result == 'regression'
+        run: |
+          echo "::error::Resource costs regressed; see the PR comment."
+          exit 1

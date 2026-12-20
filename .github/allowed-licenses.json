@@ -1,0 +1,12 @@
+{
+  "allowed": {
+    "MIT": "Permissive license; identical to this repository's license.",
+    "Apache-2.0": "Permissive license with an explicit patent grant; compatible with MIT.",
+    "BSD-2-Clause": "Permissive two-clause BSD license; compatible with MIT.",
+    "BSD-3-Clause": "Permissive three-clause BSD license; compatible with MIT.",
+    "ISC": "Permissive license functionally equivalent to simplified BSD and MIT.",
+    "0BSD": "Zero-clause BSD; public-domain-equivalent permissive license.",
+    "CC0-1.0": "Creative Commons Zero public domain dedication; compatible with MIT.",
+    "Unlicense": "Public domain dedication; compatible with MIT."
+  }
+}

@@ -4,6 +4,8 @@ import * as exec from '@actions/exec';
 import * as github from '@actions/github';
 import * as fs from 'fs';
 import * as path from 'path';
+import { formatMessage } from './i18n';
+import { checkSnapshotFile } from './snapshot';
 import { fileAtCommit, trackedPath } from './committed-files';
 
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
@@ -22,6 +24,8 @@ interface Baseline {
   path: string;
   // Shown at the top of the PR comment when the baseline is not a real one.
   note?: string;
+  // True when no baseline was found and core compares against an empty one.
+  empty?: boolean;
 }
 
 // Where the base commit's copy of a committed baseline file is written on pull requests.
@@ -37,13 +41,14 @@ function mergeGroupBaseSha(mergeGroup: any): string | undefined {
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-export async function resolveBaseline(baselinePath: string, token: string, releaseBaseline?: string): Promise<Baseline> {
+export async function resolveBaseline(baselinePath: string, token: string, releaseBaseline?: string, language?: string): Promise<Baseline> {
   if (releaseBaseline) {
     const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
     if (fromRelease) return fromRelease;
   }
-  if (!fs.existsSync(baselinePath)) {
-    return resolveCachedBaseline(baselinePath);
+  // A directory or other non-file at baseline-path is not a baseline (validateInputs warns).
+  if (!fs.existsSync(baselinePath) || !fs.statSync(baselinePath).isFile()) {
+    return resolveCachedBaseline(baselinePath, language);
   }
   const pr = github.context.payload.pull_request;
   const mergeGroup = github.context.payload.merge_group;
@@ -65,19 +70,19 @@ export async function resolveBaseline(baselinePath: string, token: string, relea
     }
     return {
       path: BASE_BASELINE_PATH,
-      note: `> **This pull request changes \`${baselinePath}\`.** It is compared against the base branch's copy; the new baseline applies once it is merged.`,
+      note: formatMessage(language, 'baselineChangedNote', { baselinePath }),
     };
   }
 
   core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
-  const cached = await resolveCachedBaseline(baselinePath);
-  const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
-  return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
+  const cached = await resolveCachedBaseline(baselinePath, language);
+  const added = formatMessage(language, 'baselineAddedNote', { baselinePath });
+  return { path: cached.path, empty: cached.empty, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
-async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
+async function resolveCachedBaseline(baselinePath: string, language?: string): Promise<Baseline> {
   const pr = github.context.payload.pull_request;
   const mergeGroup = github.context.payload.merge_group;
   const eventBaseSha: string = (pr?.base?.sha ?? mergeGroupBaseSha(mergeGroup) ?? github.context.payload.before ?? '') as string;
@@ -112,9 +117,16 @@ async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
     restoreKeys = [BASELINE_CACHE_PREFIX];
   }
 
+  let rejected = '';
   try {
     const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, restoreKeys, undefined, CROSS_OS_CACHE);
-    if (key) {
+    // A restored baseline gets the same check as one about to be saved (#199): entries saved
+    // before that check, or written by another tool, can be broken.
+    const check = key ? checkSnapshotFile(BASELINE_CACHE_PATH) : undefined;
+    if (key && check && !check.ok) {
+      core.warning(`The cached baseline ${key} is not used: ${check.reason}. Every function will show as new; the next default-branch run saves a new baseline.`);
+      rejected = `\n\n> The cached baseline \`${key}\` was not used: it is not a valid snapshot (${check.reason}).`;
+    } else if (key) {
       core.info(`Restored baseline from cache entry ${key}.`);
       if (key === exactKey) {
         if (!hasEventBase) {
@@ -131,10 +143,14 @@ async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
       core.warning(`No baseline was cached for ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'this run'}; comparing against ${key} instead.`);
       return {
         path: BASELINE_CACHE_PATH,
-        note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(BASELINE_CACHE_PREFIX.length, BASELINE_CACHE_PREFIX.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
+        note: formatMessage(language, 'baselineOtherCommitNote', {
+          target: baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run',
+          cachedSha: key.substring(BASELINE_CACHE_PREFIX.length, BASELINE_CACHE_PREFIX.length + 7),
+        }),
       };
+    } else {
+      core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
     }
-    core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
   } catch (e) {
     core.warning(`Could not restore the cached baseline: ${e}. Every function will show as new.`);
   }
@@ -146,8 +162,13 @@ async function resolveCachedBaseline(baselinePath: string): Promise<Baseline> {
     ? `no \`${baselinePath}\` and nothing cached from the base branch`
     : `no \`${baselinePath}\` and nothing cached for commit \`${sha.substring(0, 7)}\` (this event has no base commit)`;
   return {
+    empty: true,
     path: BASELINE_CACHE_PATH,
-    note: `> **No baseline found** (${noBaselineDetail}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
+    // An event without a base commit is described in English only, as is the reason a cached
+    // baseline was rejected: it quotes the check's own message.
+    note: (hasEventBase
+      ? formatMessage(language, 'baselineNoBaselineNote', { baselinePath })
+      : `> **No baseline found** (${noBaselineDetail}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`) + rejected,
   };
 }
 

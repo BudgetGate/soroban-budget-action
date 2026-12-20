@@ -15,6 +15,12 @@ describe('soroban-budget-action', () => {
     };
     const inputs = (overrides: Record<string, string> = {}) => (name: string) =>
       ({ 'github-token': 'fake-token', 'baseline-path': 'baseline.json', 'fixture-path': 'fixture.json', 'binary-path': './budget-core', ...overrides } as Record<string, string>)[name] ?? '';
+    // restoreCached makes the cache restore an entry: it writes the snapshot, as @actions/cache does.
+    const restoreCached = (key: string) => mockRestoreCache.mockImplementation(async () => {
+      fs.mkdirSync('.budgetgate', { recursive: true });
+      fs.writeFileSync(BASELINE_CACHE_PATH, '{"schema_version":"2.0","functions":[{"name":"f","cpu_instructions":1}]}');
+      return key;
+    });
 
     it('uses the baseline file when it exists, without touching the cache', async () => {
       fs.writeFileSync('baseline.json', EMPTY);
@@ -33,7 +39,7 @@ describe('soroban-budget-action', () => {
 
     it('restores the cached baseline for the PR base commit when there is no file', async () => {
       mockGetInput.mockImplementation(inputs());
-      mockRestoreCache.mockResolvedValue(`${BASELINE_CACHE_PREFIX}basesha`);
+      restoreCached(`${BASELINE_CACHE_PREFIX}basesha`);
       mockExec.mockResolvedValue(0);
 
       await run();
@@ -45,7 +51,7 @@ describe('soroban-budget-action', () => {
 
     it('notes when the restored baseline is from another commit than the base', async () => {
       mockGetInput.mockImplementation(inputs());
-      mockRestoreCache.mockResolvedValue(`${BASELINE_CACHE_PREFIX}0123456789abcdef`);
+      restoreCached(`${BASELINE_CACHE_PREFIX}0123456789abcdef`);
       mockExec.mockResolvedValue(0);
 
       await run();
@@ -131,7 +137,7 @@ describe('soroban-budget-action', () => {
         fs.writeFileSync('budget/baseline.json', EMPTY);
         committed({ 'budget/baseline.json': 'budget/baseline.json' });
         getContent.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
-        mockRestoreCache.mockResolvedValue(`${BASELINE_CACHE_PREFIX}basesha`);
+        restoreCached(`${BASELINE_CACHE_PREFIX}basesha`);
 
         await run();
 
@@ -171,6 +177,9 @@ describe('soroban-budget-action', () => {
       it('refuses a committed new snapshot in new-path mode', async () => {
         mockGetInput.mockImplementation(inputs({ 'fixture-path': '', 'new-path': 'budget/new.json' }));
         committed({ 'budget/new.json': 'budget/new.json' });
+        // A committed file is on disk too; the Action checks that the snapshot exists first (#68).
+        fs.mkdirSync('budget', { recursive: true });
+        fs.writeFileSync('budget/new.json', EMPTY);
 
         await run();
 
@@ -303,7 +312,8 @@ describe('soroban-budget-action', () => {
         mockGetInput.mockImplementation(inputs());
         mockSaveCache.mockRejectedValue(new Error('reserve failed'));
         mockExec.mockImplementation(async () => {
-          fs.writeFileSync('new.json', EMPTY);
+          // One function: a snapshot with none is not saved at all (#199).
+          fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
           return 0;
         });
 
@@ -352,7 +362,7 @@ describe('soroban-budget-action', () => {
         github.context.payload = {};
         github.context.sha = 'deadbeef1234567890';
         mockGetInput.mockImplementation(inputs());
-        mockRestoreCache.mockResolvedValue(`${BASELINE_CACHE_PREFIX}deadbeef1234567890`);
+        restoreCached(`${BASELINE_CACHE_PREFIX}deadbeef1234567890`);
         mockExec.mockResolvedValue(0);
 
         await run();
@@ -421,7 +431,7 @@ describe('soroban-budget-action', () => {
         };
         github.context.sha = '6666666677777777888888889999999900000000';
         mockGetInput.mockImplementation(inputs());
-        mockRestoreCache.mockResolvedValue(`${BASELINE_CACHE_PREFIX}aaaaaaaa11111111`);
+        restoreCached(`${BASELINE_CACHE_PREFIX}aaaaaaaa11111111`);
         mockExec.mockResolvedValue(0);
 
         await run();
@@ -515,7 +525,7 @@ describe('soroban-budget-action', () => {
           writable: true,
         });
         mockGetInput.mockImplementation(inputs());
-        mockRestoreCache.mockResolvedValue(`${BASELINE_CACHE_PREFIX}${expectedKeySha}`);
+        restoreCached(`${BASELINE_CACHE_PREFIX}${expectedKeySha}`);
         mockExec.mockResolvedValue(0);
 
         await run();
