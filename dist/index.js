@@ -49861,6 +49861,10 @@ exports.en = {
     baselineMetaLine: 'Baseline commit: `{commit}`, age: {ageText}.',
     baselineStaleHint: ' Hint: run the workflow on default-branch pushes to refresh the baseline.',
     overrideAcceptedNote: '\n\n> Accepted via label `{label}`{by}{at}.',
+    overrideBy: ' by {who}',
+    overrideAt: ' on {when}',
+    ageDay: '{n} day',
+    ageDays: '{n} days',
     unknown: 'unknown',
 };
 
@@ -49897,6 +49901,10 @@ exports.es = {
     baselineMetaLine: 'Commit de línea base: `{commit}`, antigüedad: {ageText}.',
     baselineStaleHint: ' Sugerencia: ejecuta el flujo en la rama principal para actualizar la línea base.',
     overrideAcceptedNote: '\n\n> Aceptado mediante la etiqueta `{label}`{by}{at}.',
+    overrideBy: ' por {who}',
+    overrideAt: ' el {when}',
+    ageDay: '{n} día',
+    ageDays: '{n} días',
     unknown: 'desconocido',
 };
 
@@ -50255,7 +50263,7 @@ async function run() {
             const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : (0, i18n_1.formatMessage)(language, 'unknown');
             const ms = generatedRaw ? Date.parse(generatedRaw) : NaN;
             const ageDays = Number.isFinite(ms) ? Math.floor((Date.now() - ms) / 86400000) : NaN;
-            const ageText = Number.isFinite(ageDays) ? `${ageDays} day${ageDays === 1 ? '' : 's'}` : (0, i18n_1.formatMessage)(language, 'unknown');
+            const ageText = Number.isFinite(ageDays) ? (0, i18n_1.formatMessage)(language, ageDays === 1 ? 'ageDay' : 'ageDays', { n: ageDays }) : (0, i18n_1.formatMessage)(language, 'unknown');
             let line = (0, i18n_1.formatMessage)(language, 'baselineMetaLine', { commit, ageText });
             if (Number.isFinite(ageDays) && ageDays > 7) {
                 line += (0, i18n_1.formatMessage)(language, 'baselineStaleHint');
@@ -50359,8 +50367,8 @@ async function run() {
         const overrideNote = acceptedOverride
             ? (0, i18n_1.formatMessage)(language, 'overrideAcceptedNote', {
                 label: overrideLabel,
-                by: acceptedBy ? ` by ${acceptedBy}` : '',
-                at: acceptedAt ? ` on ${acceptedAt}` : '',
+                by: acceptedBy ? (0, i18n_1.formatMessage)(language, 'overrideBy', { who: acceptedBy }) : '',
+                at: acceptedAt ? (0, i18n_1.formatMessage)(language, 'overrideAt', { when: acceptedAt }) : '',
             })
             : '';
         const note = baseline.note ? `${baseline.note}\n\n` : '';
