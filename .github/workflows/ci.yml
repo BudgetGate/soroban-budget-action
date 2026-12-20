@@ -23,7 +23,20 @@ jobs:
         
     - run: npm ci
     - run: npm run lint
+
+    # Users copy the README and examples, so their Action and core pins must agree (#79).
+    - name: Check the documented version pins agree
+      run: node .github/scripts/check_version_pins.mjs
     - run: npm run build --if-present
+
+    - name: Check examples/ for unsafe pull_request_target or workflow_run
+      run: |
+        # post-fork-comment.yml is the reviewed exception: it checks out nothing and only posts a
+        # report from an artifact (post-comment mode).
+        if grep -rnE '^\s*(pull_request_target|workflow_run)\b' examples/ | grep -v '^examples/post-fork-comment.yml:'; then
+          echo "::error::Workflows under examples/ must not trigger on pull_request_target or workflow_run."
+          exit 1
+        fi
 
     # action.yml runs the committed dist/, so it must be the build of the committed src/.
     # git status, not git diff, so a new or deleted output file (such as an ncc chunk) also fails.
@@ -44,7 +57,15 @@ jobs:
         name: dist
         path: dist/
 
-    - run: npm test
+    # An ESM-only dependency cannot be required from this CommonJS bundle (A5, A21). Loading the
+    # bundle does not run the Action: src/index.ts only calls run() as the main module.
+    - name: Bundle loads its dependencies from CommonJS
+      run: node .github/scripts/check_commonjs.mjs
+
+    - name: Run tests with coverage floor
+      run: |
+        npm test -- --coverage
+        echo "Coverage covers \`src/**/*.ts\` only (\`examples/build-fixture.sh\` is not included in this number)." >> $GITHUB_STEP_SUMMARY
 
     - name: Check bundled package licenses
       run: node .github/scripts/check_licenses.mjs
@@ -58,6 +79,21 @@ jobs:
           echo "::error::dist/ size $size exceeds limit $limit"
           exit 1
         fi
+
+  # The unit tests on Windows (#72): A13 and A24 only failed there. No build or dist/ check, since a
+  # Windows ncc build legitimately differs from the Linux one build-and-test checks.
+  windows-tests:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24.x'
+
+    - run: npm ci
+    - run: npm test
 
   # Unit tests mock core, so this runs the release the README names. It needs no npm packages.
   core-contract:
@@ -95,6 +131,8 @@ jobs:
       run: |
         node __tests__/e2e/build-fake-core.js
         echo '{"schema_version":"2.0","functions":[]}' > baseline.json
+        # The Action checks that the fixture exists before running core; the fake core ignores it.
+        echo '{"calls":[]}' > fixture.json
 
     # The second and third runs are meant to fail; the last step checks that they did.
     - name: Core passes

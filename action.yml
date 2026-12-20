@@ -92,10 +92,24 @@ inputs:
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
+  allow-unsafe-event:
+    description: 'true to silence the warning and allow execute: true when running on pull_request_target or workflow_run'
+    required: false
+    default: 'false'
+  skip:
+    description: 'true to skip measurement early, mark the summary and any existing PR comment as skipped, and save no baseline'
+    required: false
+    default: 'false'
+  language:
+    description: 'Language for the Action report text (en, es). Defaults to en'
+    required: false
+    default: 'en'
 
 outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+  result:
+    description: 'Outcome of the run: passed, regression, skipped, or error'
 
 runs:
   using: 'node24'

@@ -45,6 +45,12 @@ permissions:
   contents: read
   pull-requests: write
 
+# One run per pull request: a newer push cancels the older run, so two runs cannot both post a
+# comment. Pushes are grouped by commit, so a default-branch run (and its baseline) is never dropped.
+concurrency:
+  group: budget-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   budget:
     runs-on: ubuntu-latest
@@ -92,6 +98,8 @@ jobs:
 | `report-path` | No | — | Path to write the report file when measuring (for fork workflows), or to read and post when `post-comment` is `true`. |
 | `pr-number` | No | — | Pull request number the report belongs to; validated against the workflow run when posting. |
 
+Inputs are checked before anything is downloaded or run. `binary-version` must be a release version such as `0.2.8` (no leading `v`) or `latest`; the file at `fixture-path`, or else at `new-path` (default `new.json`), must exist. `rpc-url` without `fixture-path` is ignored with a warning, and so is a `baseline-path` that is a directory.
+
 ## Outputs
 
 | Output | Description |
@@ -100,7 +108,9 @@ jobs:
 
 ## Examples
 
-[`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a single-contract workflow with a committed fixture, and a monorepo workflow that only runs when contract code changes.
+[`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a single-contract workflow with a committed fixture, a monorepo workflow that only runs when contract code changes, and a chat notification workflow (`notify-chat.yml`) for Slack, Discord, or Microsoft Teams/JSON webhooks on regressions, failures, and recoveries.
+
+In `build-fixture.sh`, set `OPTIMIZE=true` to pass `--optimize` to `stellar contract build` and deploy the `.optimized.wasm` output (off by default; `CARGO_PROFILE` and `CARGO_FEATURES` are also supported). Measure the build you actually deploy, and generate a new baseline whenever you switch build options.
 
 ## Development
 
@@ -124,9 +134,26 @@ Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-
 
 See [SECURITY.md](SECURITY.md).
 
+**Avoid `pull_request_target` and `workflow_run` when building PR code:**
+1. A fork opens a pull request with modified build scripts or contract code.
+2. `pull_request_target` (and `workflow_run`) runs in the base repository's context with a write `GITHUB_TOKEN` and repository secrets.
+3. Checking out and building the PR's commit lets untrusted code read those secrets or push to the repository.
+
+Use `pull_request` instead. When `pull_request_target` or `workflow_run` is detected, the Action logs a warning (and blocks `execute: true` so `BUDGET_GATE_SECRET_KEY` is not exposed) unless `allow-unsafe-event: true` is set to confirm the setup is safe.
+
 ## License
 
 [MIT](LICENSE)
+
+### Skipping measurement (`skip`)
+
+Pass `skip: true` (for example from a previous path-filter step; see [examples/skip-docs-only.yml](./examples/skip-docs-only.yml)) to end the step early without measuring or saving a baseline. The job summary notes the skipped commit, `outputs.result` is set to `skipped`, and any existing BudgetGate PR comment is updated so it does not leave an earlier commit's pass/fail status looking current.
+
+Commit messages are intentionally not read by the Action itself because pull request authors control commit messages and could otherwise bypass a required check silently.
+
+### Report language (`language`)
+
+Set `language` (`en` or `es`, default `en`) to translate the Action's own heading, notes, and footer. Core's resource table and workflow logs remain in English. Unknown language values fail with the list of available languages.
 
 ## Verifying a release
 

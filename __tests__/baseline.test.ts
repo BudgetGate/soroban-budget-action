@@ -171,6 +171,9 @@ describe('soroban-budget-action', () => {
       it('refuses a committed new snapshot in new-path mode', async () => {
         mockGetInput.mockImplementation(inputs({ 'fixture-path': '', 'new-path': 'budget/new.json' }));
         committed({ 'budget/new.json': 'budget/new.json' });
+        // A committed file is on disk too; the Action checks that the snapshot exists first (#68).
+        fs.mkdirSync('budget', { recursive: true });
+        fs.writeFileSync('budget/new.json', EMPTY);
 
         await run();
 
