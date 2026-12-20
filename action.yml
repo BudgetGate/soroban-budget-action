@@ -34,6 +34,10 @@ inputs:
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  history-limit:
+    description: 'Maximum number of snapshots to keep in history.json (whole number from 1 to 2000, default 200)'
+    required: false
+    default: '200'
   comment-id:
     description: 'Identity for the PR comment, so separate measurements on one pull request keep separate comments (letters, digits, ., _ or -)'
     required: false

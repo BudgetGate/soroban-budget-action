@@ -11,6 +11,22 @@ export const TREND_FILE = 'trend.svg';
 export const HISTORY_FILE = 'history.json';
 // Older snapshots are dropped so the file stays small enough to fetch from a browser.
 export const HISTORY_LIMIT = 200;
+export const HISTORY_MAX_LIMIT = 2000;
+
+export function parseHistoryLimit(value: string): number {
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed === 'default') {
+    return HISTORY_LIMIT;
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`history-limit must be a whole number from 1 to ${HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > HISTORY_MAX_LIMIT) {
+    throw new Error(`history-limit must be a whole number from 1 to ${HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+  }
+  return parsed;
+}
 
 // appendToHistory adds the snapshot to HISTORY_FILE on the history branch. A missing branch is
 // created with no parent commit, so it shares no history with the code branches.
@@ -19,15 +35,17 @@ export interface HistoryWriteOptions {
   trend?: boolean;
   hasRegression?: boolean;
   execute?: boolean;
+  limit?: number;
 }
 
-export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions = {}): Promise<void> {
+export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions | number = {}): Promise<void> {
+  const opts: HistoryWriteOptions = typeof options === 'number' ? { limit: options } : options;
   const snapshot: unknown = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
   // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
   // file sha, 422 for a branch that now exists), so it reads the history again and retries.
   for (let attempt = 1; ; attempt++) {
     try {
-      await writeHistory(token, branch, snapshot, options);
+      await writeHistory(token, branch, snapshot, opts);
       return;
     } catch (e) {
       if (!isWriteConflict(e) || attempt >= HISTORY_WRITE_ATTEMPTS) throw e;
@@ -54,6 +72,7 @@ function isWriteConflict(e: unknown): boolean {
 // If the branch moves before the ref update, the whole write is retried from the new head, so
 // the files never disagree about which snapshot they describe.
 async function writeHistory(token: string, branch: string, snapshot: unknown, options: HistoryWriteOptions = {}): Promise<void> {
+  const limit = options.limit ?? HISTORY_LIMIT;
   const badgeContent = options.badge ? badgeJson(options.hasRegression === true, options.execute === true) : undefined;
   const writeBadge = options.badge === true;
   const octokit = github.getOctokit(token);
@@ -102,7 +121,10 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
   // compared, and a snapshot without a commit (--new mode, schema 1.0) is always appended.
   const sha = commitShaOf(snapshot);
   const replaces = sha !== '' && snapshots.length > 0 && commitShaOf(snapshots[snapshots.length - 1]) === sha;
-  snapshots = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot].slice(-HISTORY_LIMIT);
+  const combined = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot];
+  const dropped = Math.max(0, combined.length - limit);
+  snapshots = combined.slice(-limit);
+  const droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
   const treeEntries: any[] = [
     { path: HISTORY_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` },
   ];
@@ -130,8 +152,8 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
   if (branchExists) {
     await octokit.rest.git.updateRef({ owner, repo, ref: `heads/${branch}`, sha: commit.data.sha, force: false });
     core.info(replaces
-      ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots).`
-      : `Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+      ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
+      : `Added the snapshot to ${HISTORY_FILE} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
     if (writeBadge) core.info(`Updated ${BADGE_FILE} on ${branch}.`);
     if (options.trend) core.info(`Updated ${TREND_FILE} on ${branch}.`);
   } else {

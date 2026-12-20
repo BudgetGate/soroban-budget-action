@@ -49731,7 +49731,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.HISTORY_LIMIT = exports.HISTORY_FILE = exports.TREND_FILE = exports.BADGE_FILE = void 0;
+exports.HISTORY_MAX_LIMIT = exports.HISTORY_LIMIT = exports.HISTORY_FILE = exports.TREND_FILE = exports.BADGE_FILE = void 0;
+exports.parseHistoryLimit = parseHistoryLimit;
 exports.appendToHistory = appendToHistory;
 exports.canWriteHistory = canWriteHistory;
 const core = __importStar(__nccwpck_require__(37484));
@@ -49745,13 +49746,29 @@ exports.TREND_FILE = 'trend.svg';
 exports.HISTORY_FILE = 'history.json';
 // Older snapshots are dropped so the file stays small enough to fetch from a browser.
 exports.HISTORY_LIMIT = 200;
+exports.HISTORY_MAX_LIMIT = 2000;
+function parseHistoryLimit(value) {
+    const trimmed = value.trim();
+    if (trimmed === '' || trimmed === 'default') {
+        return exports.HISTORY_LIMIT;
+    }
+    if (!/^\d+$/.test(trimmed)) {
+        throw new Error(`history-limit must be a whole number from 1 to ${exports.HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > exports.HISTORY_MAX_LIMIT) {
+        throw new Error(`history-limit must be a whole number from 1 to ${exports.HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+    }
+    return parsed;
+}
 async function appendToHistory(token, branch, snapshotPath, options = {}) {
+    const opts = typeof options === 'number' ? { limit: options } : options;
     const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
     // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
     // file sha, 422 for a branch that now exists), so it reads the history again and retries.
     for (let attempt = 1;; attempt++) {
         try {
-            await writeHistory(token, branch, snapshot, options);
+            await writeHistory(token, branch, snapshot, opts);
             return;
         }
         catch (e) {
@@ -49776,6 +49793,7 @@ function isWriteConflict(e) {
 // If the branch moves before the ref update, the whole write is retried from the new head, so
 // the files never disagree about which snapshot they describe.
 async function writeHistory(token, branch, snapshot, options = {}) {
+    const limit = options.limit ?? exports.HISTORY_LIMIT;
     const badgeContent = options.badge ? badgeJson(options.hasRegression === true, options.execute === true) : undefined;
     const writeBadge = options.badge === true;
     const octokit = github.getOctokit(token);
@@ -49825,7 +49843,10 @@ async function writeHistory(token, branch, snapshot, options = {}) {
     // compared, and a snapshot without a commit (--new mode, schema 1.0) is always appended.
     const sha = commitShaOf(snapshot);
     const replaces = sha !== '' && snapshots.length > 0 && commitShaOf(snapshots[snapshots.length - 1]) === sha;
-    snapshots = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
+    const combined = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot];
+    const dropped = Math.max(0, combined.length - limit);
+    snapshots = combined.slice(-limit);
+    const droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
     const treeEntries = [
         { path: exports.HISTORY_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` },
     ];
@@ -49851,8 +49872,8 @@ async function writeHistory(token, branch, snapshot, options = {}) {
     if (branchExists) {
         await octokit.rest.git.updateRef({ owner, repo, ref: `heads/${branch}`, sha: commit.data.sha, force: false });
         core.info(replaces
-            ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${exports.HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots).`
-            : `Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+            ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${exports.HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
+            : `Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
         if (writeBadge)
             core.info(`Updated ${exports.BADGE_FILE} on ${branch}.`);
         if (options.trend)
@@ -50284,6 +50305,7 @@ async function run() {
         let binaryPath = core.getInput('binary-path');
         let binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
+        const historyLimit = (0, history_1.parseHistoryLimit)(core.getInput('history-limit'));
         const badgeEnabled = isTruthy(core.getInput('badge'));
         const trendEnabled = isTruthy(core.getInput('trend-chart'));
         const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation'));
@@ -50671,6 +50693,7 @@ async function run() {
                             trend: trendEnabled,
                             hasRegression,
                             execute,
+                            limit: historyLimit,
                         });
                     }
                     catch (e) {

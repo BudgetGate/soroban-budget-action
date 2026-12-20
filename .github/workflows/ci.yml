@@ -67,6 +67,9 @@ jobs:
         npm test -- --coverage
         echo "Coverage covers \`src/**/*.ts\` only (\`examples/build-fixture.sh\` is not included in this number)." >> $GITHUB_STEP_SUMMARY
 
+    - name: Check bundled package licenses
+      run: node .github/scripts/check_licenses.mjs
+
     - name: Report bundle size
       run: |
         size=$(du -sb dist | cut -f1)

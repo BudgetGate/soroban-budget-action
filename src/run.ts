@@ -9,7 +9,7 @@ import { formatMessage, resolveLanguage } from './i18n';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
-import { appendToHistory, canWriteHistory, HISTORY_FILE } from './history';
+import { appendToHistory, canWriteHistory, HISTORY_FILE, parseHistoryLimit } from './history';
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -246,6 +246,7 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
+    const historyLimit = parseHistoryLimit(core.getInput('history-limit'));
     const badgeEnabled = isTruthy(core.getInput('badge'));
     const trendEnabled = isTruthy(core.getInput('trend-chart'));
     const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation'));
@@ -627,6 +628,7 @@ export async function run(): Promise<void> {
               trend: trendEnabled,
               hasRegression,
               execute,
+              limit: historyLimit,
             });
           } catch (e) {
             core.warning(`Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch}: ${e}`);
