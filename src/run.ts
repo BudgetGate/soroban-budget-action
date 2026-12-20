@@ -264,9 +264,13 @@ export async function run(): Promise<void> {
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
     const allowUnsafeEvent = isTruthy(core.getInput('allow-unsafe-event'));
-    await checkUnsafeEvent(execute, allowUnsafeEvent);
     const commentId = validateCommentId(core.getInput('comment-id'));
     const postComment = isTruthy(core.getInput('post-comment'));
+    // post-comment only posts a report file from an artifact and runs no pull request code: that is
+    // the documented workflow_run pattern (examples/post-fork-comment.yml), so it is not warned about.
+    if (!postComment) {
+      await checkUnsafeEvent(execute, allowUnsafeEvent);
+    }
     const reportPath = core.getInput('report-path');
     const skip = isTruthy(core.getInput('skip'));
     const language = resolveLanguage(core.getInput('language'));

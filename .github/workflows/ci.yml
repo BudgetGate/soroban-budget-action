@@ -31,7 +31,9 @@ jobs:
 
     - name: Check examples/ for unsafe pull_request_target or workflow_run
       run: |
-        if grep -rnE '^\s*(pull_request_target|workflow_run)\b' examples/; then
+        # post-fork-comment.yml is the reviewed exception: it checks out nothing and only posts a
+        # report from an artifact (post-comment mode).
+        if grep -rnE '^\s*(pull_request_target|workflow_run)\b' examples/ | grep -v '^examples/post-fork-comment.yml:'; then
           echo "::error::Workflows under examples/ must not trigger on pull_request_target or workflow_run."
           exit 1
         fi
