@@ -45,6 +45,12 @@ permissions:
   contents: read
   pull-requests: write
 
+# One run per pull request: a newer push cancels the older run, so two runs cannot both post a
+# comment. Pushes are grouped by commit, so a default-branch run (and its baseline) is never dropped.
+concurrency:
+  group: budget-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   budget:
     runs-on: ubuntu-latest
@@ -91,6 +97,8 @@ jobs:
 | `report-path` | No | — | Path to write the report file when measuring (for fork workflows), or to read and post when `post-comment` is `true`. |
 | `pr-number` | No | — | Pull request number the report belongs to; validated against the workflow run when posting. |
 
+Inputs are checked before anything is downloaded or run. `binary-version` must be a release version such as `0.2.8` (no leading `v`) or `latest`; the file at `fixture-path`, or else at `new-path` (default `new.json`), must exist. `rpc-url` without `fixture-path` is ignored with a warning, and so is a `baseline-path` that is a directory.
+
 ## Outputs
 
 | Output | Description |
@@ -135,3 +143,13 @@ Use `pull_request` instead. When `pull_request_target` or `workflow_run` is dete
 ## License
 
 [MIT](LICENSE)
+
+### Skipping measurement (`skip`)
+
+Pass `skip: true` (for example from a previous path-filter step; see [examples/skip-docs-only.yml](./examples/skip-docs-only.yml)) to end the step early without measuring or saving a baseline. The job summary notes the skipped commit, `outputs.result` is set to `skipped`, and any existing BudgetGate PR comment is updated so it does not leave an earlier commit's pass/fail status looking current.
+
+Commit messages are intentionally not read by the Action itself because pull request authors control commit messages and could otherwise bypass a required check silently.
+
+### Report language (`language`)
+
+Set `language` (`en` or `es`, default `en`) to translate the Action's own heading, notes, and footer. Core's resource table and workflow logs remain in English. Unknown language values fail with the list of available languages.

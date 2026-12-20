@@ -23,7 +23,7 @@ jobs:
       - name: Check Soroban resource budgets
         id: budget
         continue-on-error: true
-        uses: BudgetGate/soroban-budget-action@v0
+        uses: BudgetGate/soroban-budget-action@v0.2.4
         with:
           baseline-path: baseline.json
           fixture-path: fixture.json
@@ -41,6 +41,7 @@ jobs:
           SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
@@ -52,9 +53,10 @@ jobs:
             STATUS="failure"
           else
             # Check if the previous run on this branch failed (recovery).
-            PREV_CONCLUSION=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/$REPO/actions/workflows/${{ github.workflow }}/runs?branch=${{ github.ref_name }}&per_page=2" \
-              | python3 -c "import sys,json; runs=json.load(sys.stdin).get('workflow_runs',[]); print(runs[1]['conclusion'] if len(runs)>1 and runs[1].get('conclusion') else '')" || true)
+            # The runs API needs the workflow's id (its name is not accepted), so it is read from this run.
+            WORKFLOW_ID=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq '.workflow_id')
+            PREV_CONCLUSION=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$BRANCH&per_page=2" \
+              --jq '.workflow_runs[1].conclusion // ""')
             if [ "$PREV_CONCLUSION" = "failure" ]; then
               STATUS="recovery"
             fi
