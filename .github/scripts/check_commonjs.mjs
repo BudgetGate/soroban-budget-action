@@ -75,7 +75,11 @@ const dist = join(root, 'dist');
 const bundle = join(dist, 'index.js');
 const loaded = spawnSync(process.execPath, ['-e', 'require(process.argv[1])', bundle], { encoding: 'utf8', timeout: 60_000 });
 if (loaded.status !== 0) {
-  problems.push(`dist/index.js: require() failed (exit code ${loaded.status}): ${(loaded.stderr || loaded.error?.message || '').trim().split('\n').slice(0, 3).join(' ')}`);
+  // Node prints the file and source line first; on Windows those take more lines, so the
+  // message names the error line itself (the one with the error code) when there is one.
+  const lines = (loaded.stderr || loaded.error?.message || '').trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const errorLine = lines.find((line) => /ERR_[A-Z_]+|^\w*Error\b/.test(line));
+  problems.push(`dist/index.js: require() failed (exit code ${loaded.status}): ${errorLine ?? lines.slice(0, 3).join(' ')}`);
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');

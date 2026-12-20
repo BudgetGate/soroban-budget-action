@@ -4,11 +4,12 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveBaseline, saveBaseline } from './baseline';
-import { CommentDetails, commentFooter, commentHeading, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, upsertReportComment, validateCommentId } from './comment';
+import { CommentDetails, commentFooter, commentHeading, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, skippedRunComment, updateExistingSkippedComment, upsertReportComment, validateCommentId } from './comment';
+import { formatMessage, resolveLanguage } from './i18n';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
-import { appendToHistory, HISTORY_FILE } from './history';
+import { appendToHistory, canWriteHistory, HISTORY_FILE } from './history';
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -216,6 +217,8 @@ export async function run(): Promise<void> {
     const commentId = validateCommentId(core.getInput('comment-id'));
     const postComment = isTruthy(core.getInput('post-comment'));
     const reportPath = core.getInput('report-path');
+    const skip = isTruthy(core.getInput('skip'));
+    const language = resolveLanguage(core.getInput('language'));
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -229,6 +232,25 @@ export async function run(): Promise<void> {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
     validateInputs({ binaryVersion, binaryPath, fixturePath, newPath, rpcUrl, baselinePath });
+
+    if (skip) {
+      core.setOutput('result', 'skipped');
+      core.setOutput('regression_detected', 'false');
+      core.info('Skipping measurement (skip: true).');
+      const sha = (github.context.sha || 'unknown').substring(0, 7);
+      const summaryLine = formatMessage(language, 'skippedSummaryLine', { sha });
+      const skippedComment = skippedRunComment({ commitSha: github.context.sha }, commentId, language);
+      await writeSummary(`${summaryLine}\n\n${skippedComment}`);
+      writeReportFile(reportPath, skippedComment);
+      if (github.context.payload.pull_request && token) {
+        try {
+          await updateExistingSkippedComment(token, skippedComment, commentId);
+        } catch (e) {
+          core.warning(`Could not update existing PR comment: ${e}`);
+        }
+      }
+      return;
+    }
 
     if (postComment) {
       if (!reportPath) {
@@ -244,10 +266,20 @@ export async function run(): Promise<void> {
         throw new Error(`report file ${reportPath} has no report text`);
       }
       const limited = cleaned.length > 65000 ? `${cleaned.slice(0, 65000)}\n\n…truncated` : cleaned;
-      const report = `${commentMarker(commentId)}\n${commentHeading(commentId)}\n\n${limited}`;
+      const report = `${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n${limited}`;
       await upsertReportComment(token, report, commentId, prNumber);
       core.info(`Posted report from ${reportPath} to pull request #${prNumber}.`);
       return;
+    }
+
+    // Warn before measuring when the history write is bound to fail (#74). Only checked when the
+    // history would be written, so the common case makes no extra API call.
+    // The write is still tried: the probe is not verified for every token type, and the write's
+    // own warning stays the safety net.
+    if (historyBranch && token && isDefaultBranchPush()) {
+      if ((await canWriteHistory(token)) === false) {
+        core.warning(`history-branch is set to ${historyBranch}, but the token cannot write to this repository, so ${HISTORY_FILE} will not be updated. Grant it in the workflow: permissions: contents: write`);
+      }
     }
 
     // Default binary-version comes from action.yml (0.2.8, the tested core).
@@ -280,23 +312,23 @@ export async function run(): Promise<void> {
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
     if (github.context.payload.pull_request && commentMode === 'always') {
-      await markCommentInProgress(token, { commitSha: github.context.sha, coreVersion }, commentId);
+      await markCommentInProgress(token, { commitSha: github.context.sha, coreVersion }, commentId, language);
     }
 
-    const baseline = await resolveBaseline(baselinePath, token, releaseBaseline);
+    const baseline = await resolveBaseline(baselinePath, token, releaseBaseline, language);
     // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
     try {
       const raw = fs.readFileSync(baseline.path, 'utf8');
       const parsed = JSON.parse(raw) as { commit_sha?: unknown; generated_at?: unknown };
       const commitRaw = typeof parsed.commit_sha === 'string' ? parsed.commit_sha : '';
       const generatedRaw = typeof parsed.generated_at === 'string' ? parsed.generated_at : '';
-      const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : 'unknown';
+      const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : formatMessage(language, 'unknown');
       const ms = generatedRaw ? Date.parse(generatedRaw) : NaN;
       const ageDays = Number.isFinite(ms) ? Math.floor((Date.now() - ms) / 86400000) : NaN;
-      const ageText = Number.isFinite(ageDays) ? `${ageDays} day${ageDays === 1 ? '' : 's'}` : 'unknown';
-      let line = `Baseline commit: \`${commit}\`, age: ${ageText}.`;
+      const ageText = Number.isFinite(ageDays) ? formatMessage(language, ageDays === 1 ? 'ageDay' : 'ageDays', { n: ageDays }) : formatMessage(language, 'unknown');
+      let line = formatMessage(language, 'baselineMetaLine', { commit, ageText });
       if (Number.isFinite(ageDays) && ageDays > 7) {
-        line += ' Hint: run the workflow on default-branch pushes to refresh the baseline.';
+        line += formatMessage(language, 'baselineStaleHint');
       }
       baseline.note = baseline.note ? `${baseline.note}\n\n${line}` : line;
     } catch {
@@ -328,12 +360,13 @@ export async function run(): Promise<void> {
     // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
     // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
     if (exitCode !== 0 && exitCode !== 1) {
+      core.setOutput('result', 'error');
       core.setOutput('regression_detected', 'false');
       const detail = errorOutput.trim() || 'no error output';
       core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      const failedReport = failedRunComment(exitCode, details, commentId);
+      const failedReport = failedRunComment(exitCode, details, commentId, language);
       await writeSummary(failedReport);
       writeReportFile(reportPath, failedReport);
       try {
@@ -396,7 +429,11 @@ export async function run(): Promise<void> {
       }
     }
     const overrideNote = acceptedOverride
-      ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
+      ? formatMessage(language, 'overrideAcceptedNote', {
+          label: overrideLabel,
+          by: acceptedBy ? formatMessage(language, 'overrideBy', { who: acceptedBy }) : '',
+          at: acceptedAt ? formatMessage(language, 'overrideAt', { when: acceptedAt }) : '',
+        })
       : '';
     const note = baseline.note ? `${baseline.note}\n\n` : '';
     // PR history (#119): read the previous comment's hidden data and append this run.
@@ -437,12 +474,12 @@ export async function run(): Promise<void> {
         totalCpu = null;
       }
       const merged = [...previous, { commit: github.context.sha, cpu: totalCpu, result: (hasRegression ? 'fail' : 'pass') as 'pass' | 'fail' }].slice(-5);
-      historySection = renderPrHistory(merged);
+      historySection = renderPrHistory(merged, language);
       historyHidden = `<!-- budgetgate-pr-history:${JSON.stringify(merged)} -->`;
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
           const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      const report = `${commentMarker(commentId)}\n${commentHeading(commentId)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details)}`;
+      const report = `${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details, language)}`;
 
       // The job summary shows the report on every run, including where a comment cannot be posted.
       await writeSummary(report);
@@ -545,6 +582,7 @@ export async function run(): Promise<void> {
 
     const regressionFailed = hasRegression && !acceptedOverride;
     core.setOutput('regression_detected', regressionFailed.toString());
+    core.setOutput('result', regressionFailed ? 'regression' : 'passed');
 
     if (regressionFailed) {
       core.setFailed(execute
