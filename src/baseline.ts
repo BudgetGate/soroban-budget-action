@@ -5,6 +5,7 @@ import * as github from '@actions/github';
 import * as fs from 'fs';
 import * as path from 'path';
 import { formatMessage } from './i18n';
+import { checkSnapshotFile } from './snapshot';
 import { fileAtCommit, trackedPath } from './committed-files';
 
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
@@ -23,6 +24,8 @@ interface Baseline {
   path: string;
   // Shown at the top of the PR comment when the baseline is not a real one.
   note?: string;
+  // True when no baseline was found and core compares against an empty one.
+  empty?: boolean;
 }
 
 // Where the base commit's copy of a committed baseline file is written on pull requests.
@@ -74,7 +77,7 @@ export async function resolveBaseline(baselinePath: string, token: string, relea
   core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
   const cached = await resolveCachedBaseline(baselinePath, language);
   const added = formatMessage(language, 'baselineAddedNote', { baselinePath });
-  return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
+  return { path: cached.path, empty: cached.empty, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
@@ -100,9 +103,16 @@ async function resolveCachedBaseline(baselinePath: string, language?: string): P
     core.info(`Could not read the base commit from the checked-out merge commit: ${e}`);
   }
   const exactKey = `${BASELINE_CACHE_PREFIX}${baseSha}`;
+  let rejected = '';
   try {
     const key = await cache.restoreCache([BASELINE_CACHE_PATH], exactKey, [BASELINE_CACHE_PREFIX], undefined, CROSS_OS_CACHE);
-    if (key) {
+    // A restored baseline gets the same check as one about to be saved (#199): entries saved
+    // before that check, or written by another tool, can be broken.
+    const check = key ? checkSnapshotFile(BASELINE_CACHE_PATH) : undefined;
+    if (key && check && !check.ok) {
+      core.warning(`The cached baseline ${key} is not used: ${check.reason}. Every function will show as new; the next default-branch run saves a new baseline.`);
+      rejected = `\n\n> The cached baseline \`${key}\` was not used: it is not a valid snapshot (${check.reason}).`;
+    } else if (key) {
       core.info(`Restored baseline from cache entry ${key}.`);
       if (key === exactKey) {
         return { path: BASELINE_CACHE_PATH };
@@ -117,8 +127,9 @@ async function resolveCachedBaseline(baselinePath: string, language?: string): P
           cachedSha: key.substring(BASELINE_CACHE_PREFIX.length, BASELINE_CACHE_PREFIX.length + 7),
         }),
       };
+    } else {
+      core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
     }
-    core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
   } catch (e) {
     core.warning(`Could not restore the cached baseline: ${e}. Every function will show as new.`);
   }
@@ -126,8 +137,10 @@ async function resolveCachedBaseline(baselinePath: string, language?: string): P
   fs.mkdirSync(path.dirname(BASELINE_CACHE_PATH), { recursive: true });
   fs.writeFileSync(BASELINE_CACHE_PATH, EMPTY_BASELINE);
   return {
+    empty: true,
     path: BASELINE_CACHE_PATH,
-    note: formatMessage(language, 'baselineNoBaselineNote', { baselinePath }),
+    // The reason a cached baseline was rejected stays in English: it quotes the check's own message.
+    note: formatMessage(language, 'baselineNoBaselineNote', { baselinePath }) + rejected,
   };
 }
 

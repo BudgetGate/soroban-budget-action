@@ -172,7 +172,7 @@ describe('soroban-budget-action', () => {
       event('refs/heads/main', 'schedule');
       mockGetInput.mockImplementation(inputs({ 'save-on': 'push,schedule' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -185,7 +185,7 @@ describe('soroban-budget-action', () => {
       event('refs/heads/release/1.2', 'push');
       mockGetInput.mockImplementation(inputs({ 'baseline-branches': 'main,release/*' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -212,7 +212,7 @@ describe('soroban-budget-action', () => {
       });
       mockGetInput.mockImplementation(inputs({ 'save-on': 'pull_request', 'baseline-branches': '*' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 

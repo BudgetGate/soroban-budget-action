@@ -10,6 +10,7 @@ import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, canWriteHistory, HISTORY_FILE, parseHistoryLimit, validateHistoryFile } from './history';
+import { checkSnapshotFile, countFunctions, FEWER_FUNCTIONS_SHARE } from './snapshot';
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -619,8 +620,18 @@ export async function run(): Promise<void> {
           core.warning(`Could not open regression issue: ${e}`);
         }
       }
+      // A bad baseline would affect every later pull request, so the snapshot is checked first
+      // (#199). This run's result is already decided and does not change.
       const isMergeGroup = github.context.eventName === 'merge_group' || Boolean(github.context.payload.merge_group);
-      if (!isMergeGroup && shouldSaveBaseline(saveOn, baselineBranchList)) {
+      const snapshotCheck = checkSnapshotFile(snapshotPath);
+      const saving = !isMergeGroup && shouldSaveBaseline(saveOn, baselineBranchList);
+      if (saving && !snapshotCheck.ok) {
+        core.warning(`The snapshot ${snapshotPath} is not saved as the baseline${historyBranch && isDefaultBranchPush() ? ` or added to ${HISTORY_FILE}` : ''}: ${snapshotCheck.reason}. The result of this run is not affected; the previous baseline stays.`);
+      } else if (saving && snapshotCheck.ok) {
+        const before = baseline.empty ? undefined : countFunctions(baseline.path);
+        if (before !== undefined && snapshotCheck.functions < before * FEWER_FUNCTIONS_SHARE) {
+          core.warning(`The snapshot ${snapshotPath} has ${snapshotCheck.functions} function${snapshotCheck.functions === 1 ? '' : 's'}, the baseline had ${before}. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.`);
+        }
         await saveBaseline(snapshotPath);
         if (historyBranch && isDefaultBranchPush()) {
           try {

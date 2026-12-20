@@ -14,6 +14,35 @@
 
 A GitHub Action that runs [soroban-budget-core](https://github.com/BudgetGate/soroban-budget-core) on your Soroban contract calls, comments the cost report on the pull request, and fails the check when a function's cost regresses.
 
+### What the report looks like
+
+Real reports from the public test repository [`budgetgate-action-test`](https://github.com/BudgetGate/budgetgate-action-test), as posted on its pull requests.
+
+**A regression fails the check.** A contract change made `bump` cost more on four of five metrics ([PR #11](https://github.com/BudgetGate/budgetgate-action-test/pull/11#issuecomment-6500058093), [run](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40898146078)):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-regression-dark.png"><img src="docs/images/report-regression-light.png" width="760" alt="Budget Gate report, badge Regression Detected. Function bump: CPU instructions 291573 to 449005 (+53.99%, 0.11% of the network limit), write bytes 80 to 380 (+375%), read entries 3 to 6 (+100%), write entries 1 to 4 (+300%), all marked REGRESSION; read bytes unchanged at 0, OK."></picture>
+
+**No change passes** ([PR #7](https://github.com/BudgetGate/budgetgate-action-test/pull/7#issuecomment-6493506793), [run](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40853059748)):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-passing-dark.png"><img src="docs/images/report-passing-light.png" width="760" alt="Budget Gate report, badge Passing. Function bump: CPU instructions 291573, read bytes 0, write bytes 80, read entries 3, write entries 1, each equal to the baseline with a delta of 0 and status OK."></picture>
+
+<details>
+<summary>How to read the table, the first run without a baseline, and a failed run</summary>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-how-to-read-dark.png"><img src="docs/images/report-how-to-read-light.png" width="805" alt="The regression report above with its columns numbered. 1 Baseline: the cost measured on the base branch. 2 New: the cost measured for this pull request. 3 Delta and % Change: New minus Baseline, and that as a share of Baseline. 4 % of Cap: the share of the network per-transaction limit for that metric the call uses. 5 Status: REGRESSION fails the check; OK and NEW do not."></picture>
+
+The first run on a repository has no baseline yet, so every function is new and the check passes; the default-branch run then saves one ([PR #27](https://github.com/BudgetGate/budgetgate-action-test/pull/27#issuecomment-7777671330), [run](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/49844009111); the first 5 of 30 rows):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-no-baseline-dark.png"><img src="docs/images/report-no-baseline-light.png" width="760" alt="Budget Gate report, badge Passing, with the note No baseline found: every function is shown as NEW. Function bump: CPU instructions 291573, write bytes 80, read entries 3, write entries 1, baseline n/a, status NEW."></picture>
+
+When core fails, for example on a bad fixture, the report is replaced by a note that links the run; core's error output stays in the log ([PR #1](https://github.com/BudgetGate/budgetgate-action-test/pull/1#issuecomment-6474905442), [run](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40728868808)):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-failed-dark.png"><img src="docs/images/report-failed-light.png" width="760" alt="Budget Gate report, badge Run Failed: The latest run failed: soroban-budget-core exited with code 2 and did not produce a report. Any earlier report for this PR is out of date. See the workflow run for the error."></picture>
+
+</details>
+
+The pictures are made by `node scripts/report-pictures.mjs` from these comments; see [CONTRIBUTING.md](CONTRIBUTING.md#report-pictures).
+
 **Documentation:** [budgetgate.github.io/docs/action](https://budgetgate.github.io/docs/action/).
 
 > **Status:** early-stage. Not audited and not production-ready.
@@ -83,6 +112,10 @@ jobs:
 - **Merge queues:** on a `merge_group` event the baseline for the group's base commit is used, the report goes to the job summary, and no baseline or history is saved from the queue run.
 - **Separate comments:** `comment-id` gives a measurement its own comment, so two measurements on one pull request no longer overwrite each other. Without it the marker is the original one and existing comments keep being updated.
 - **Pull requests cannot replace the checker:** on a pull request, a core binary (`binary-path`, or the default `./budget-core`) or a `new-path` snapshot that is committed in the repository fails the run, since the pull request could change it. Use `binary-version`, or build core in an earlier step without committing it.
+
+**What is checked before saving.** A snapshot becomes the baseline (and, with `history-branch`, a history entry) only if it is one core reads, following core's [`SCHEMA.md`](https://github.com/BudgetGate/soroban-budget-core/blob/main/SCHEMA.md): `schema_version` `1.0` or `2.0`, at least one function, a unique non-empty `name` for each, and metrics that are numbers of at least 0 (`memory_bytes` and the entry counts may be `null`). Otherwise a warning says why, nothing is saved and the previous baseline stays; the run's result does not change. A snapshot with fewer than half of the baseline's functions is saved with a warning that names both numbers. A cached baseline gets the same check when it is restored, and an existing `history.json` is never overwritten when it is not valid JSON or has an entry without `schema_version` and `functions`: the warning says how to repair it. The Action does not judge the measured values: whether a cost is right is what the comparison is for.
+
+**History size.** `history.json` keeps the last 200 snapshots, compact with one snapshot per line (about 775 KB for 200 snapshots of 20 functions; files written indented by v0.2.4 and earlier are converted on the next write). Each default-branch push adds one commit to the history branch; Git stores each version compressed and packs them as deltas, so the branch grows by roughly the added line per push. To see what a file holds, run `node scripts/history-stats.mjs history.json`. To shorten the branch, replace it with a single commit holding the current file, while no default-branch run is writing (a run that writes at the same time retries, then warns): `git fetch origin budgetgate-history && git checkout --orphan history-squash FETCH_HEAD && git commit -m "Squash the Budget Gate history" && git push --force origin history-squash:budgetgate-history`.
 
 ## Inputs
 
