@@ -10,6 +10,12 @@ import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, HISTORY_FILE } from './history';
 
+// isTruthy accepts the spellings users put in workflow YAML for a boolean input.
+export function isTruthy(value: string): boolean {
+  const v = (value ?? '').trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+}
+
 // writeSummary adds text to the job summary. A failure to write it is a warning.
 async function writeSummary(text: string): Promise<void> {
   try {
@@ -65,12 +71,6 @@ export function parseExecute(value: string): boolean {
 }
 
 
-// isTruthy accepts the spellings users put in workflow YAML for a boolean input.
-export function isTruthy(value: string): boolean {
-  const v = (value ?? '').trim().toLowerCase();
-  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
-}
-
 export async function run(): Promise<void> {
   try {
     const token = core.getInput('github-token');
@@ -86,6 +86,9 @@ export async function run(): Promise<void> {
     let binaryPath = core.getInput('binary-path');
     let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
+    const badgeEnabled = isTruthy(core.getInput('badge'));
+    const trendEnabled = isTruthy(core.getInput('trend-chart'));
+    const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation'));
     const saveOn = (core.getInput('save-on') || 'push').split(',').map((x) => x.trim()).filter(Boolean);
     const baselineBranches = (core.getInput('baseline-branches') || '').split(',').map((x) => x.trim()).filter(Boolean);
     const baselineBranchList = baselineBranches.length ? baselineBranches : [github.context.payload.repository?.default_branch || 'main'];
@@ -117,7 +120,7 @@ export async function run(): Promise<void> {
     // Download binary if version is specified
     const useRelease = Boolean(binaryVersion && !binaryPath);
     if (useRelease) {
-      binaryPath = await downloadCore(binaryVersion);
+      binaryPath = await downloadCore(binaryVersion, { verifyAttestation: verifyAttestationEnabled, githubToken: token });
     } else if (!binaryPath) {
       binaryPath = './budget-core';
     }
@@ -382,7 +385,12 @@ export async function run(): Promise<void> {
         await saveBaseline(snapshotPath);
         if (historyBranch && isDefaultBranchPush()) {
           try {
-            await appendToHistory(token, historyBranch, snapshotPath);
+            await appendToHistory(token, historyBranch, snapshotPath, {
+              badge: badgeEnabled,
+              trend: trendEnabled,
+              hasRegression,
+              execute,
+            });
           } catch (e) {
             core.warning(`Could not add the snapshot to ${HISTORY_FILE} on ${historyBranch}: ${e}`);
           }
