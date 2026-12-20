@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { benchmarkEntries } from '../src/benchmark';
 import { run } from '../src/run';
-import { mockExec, mockGetInput, mockSetOutput } from './helpers/mocks';
+import { mockExec, mockGetInput, mockSetOutput, snapshotOf, fixtureSnapshot } from './helpers/mocks';
 
 // The measurements as a file for benchmark tracking tools (#214).
 describe('benchmark-path', () => {
@@ -20,8 +20,8 @@ describe('benchmark-path', () => {
     ],
   };
   const coreWrites = (exitCode: number, snapshot: unknown = SNAPSHOT) =>
-    mockExec.mockImplementation(async () => {
-      fs.writeFileSync('new.json', JSON.stringify(snapshot));
+    mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+      fs.writeFileSync(snapshotOf(args), JSON.stringify(snapshot));
       return exitCode;
     });
 
@@ -54,7 +54,7 @@ describe('benchmark-path', () => {
 
     await run();
 
-    expect(JSON.parse(fs.readFileSync('new.json', 'utf8'))).toEqual(SNAPSHOT);
+    expect(JSON.parse(fs.readFileSync(fixtureSnapshot(), 'utf8'))).toEqual(SNAPSHOT);
   });
 
   it('is off when empty', async () => {

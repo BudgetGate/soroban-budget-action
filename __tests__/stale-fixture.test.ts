@@ -30,6 +30,9 @@ describe('stale-fixture-note', () => {
     (github.getOctokit as jest.Mock).mockReturnValue({ ...base, rest: { ...base.rest, pulls: { listFiles } } });
     tracked(true);
     mockExec.mockResolvedValue(0);
+    // The Action checks that the fixture exists before running core (#68).
+    fs.mkdirSync('budget', { recursive: true });
+    fs.writeFileSync('budget/fixture.json', '{}');
   });
 
   it('adds the note with a link when Rust files change and the committed fixture does not', async () => {
@@ -74,7 +77,6 @@ describe('stale-fixture-note', () => {
 
   it('never notes a fixture written during the job', async () => {
     tracked(false);
-    fs.mkdirSync('budget');
     fs.writeFileSync('budget/fixture.json', '[]');
     changed('src/lib.rs');
     mockGetInput.mockImplementation(inputs());
