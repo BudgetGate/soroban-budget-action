@@ -1,5 +1,5 @@
 name: The numbers look wrong
-description: Report unexpected CPU, memory, or fee measurements
+description: Report unexpected CPU instruction, read/write byte or footprint entry measurements
 title: "[Measurement]: "
 labels: ["bug", "measurement"]
 body:

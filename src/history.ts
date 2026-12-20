@@ -11,6 +11,22 @@ export const TREND_FILE = 'trend.svg';
 export const HISTORY_FILE = 'history.json';
 // Older snapshots are dropped so the file stays small enough to fetch from a browser.
 export const HISTORY_LIMIT = 200;
+export const HISTORY_MAX_LIMIT = 2000;
+
+export function parseHistoryLimit(value: string): number {
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed === 'default') {
+    return HISTORY_LIMIT;
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`history-limit must be a whole number from 1 to ${HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > HISTORY_MAX_LIMIT) {
+    throw new Error(`history-limit must be a whole number from 1 to ${HISTORY_MAX_LIMIT}, not ${JSON.stringify(value)}`);
+  }
+  return parsed;
+}
 
 // validateHistoryFile ensures the path stays inside the history branch root and is safe on Windows and in URLs.
 export function validateHistoryFile(raw: string): string {
@@ -45,10 +61,11 @@ export interface HistoryWriteOptions {
   hasRegression?: boolean;
   execute?: boolean;
   historyFile?: string;
+  limit?: number;
 }
 
-export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions | string = {}): Promise<void> {
-  const opts: HistoryWriteOptions = typeof options === 'string' ? { historyFile: options } : options;
+export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions | string | number = {}): Promise<void> {
+  const opts: HistoryWriteOptions = typeof options === 'string' ? { historyFile: options } : typeof options === 'number' ? { limit: options } : options;
   const targetFile = validateHistoryFile(opts.historyFile || HISTORY_FILE);
   const snapshot: unknown = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
   // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
@@ -83,6 +100,7 @@ function isWriteConflict(e: unknown): boolean {
 // the files never disagree about which snapshot they describe.
 async function writeHistory(token: string, branch: string, snapshot: unknown, options: HistoryWriteOptions = {}): Promise<void> {
   const historyFile = options.historyFile || HISTORY_FILE;
+  const limit = options.limit ?? HISTORY_LIMIT;
   const badgeContent = options.badge ? badgeJson(options.hasRegression === true, options.execute === true) : undefined;
   const writeBadge = options.badge === true;
   const octokit = github.getOctokit(token);
@@ -126,7 +144,15 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
     }
   }
 
-  snapshots = [...snapshots, snapshot].slice(-HISTORY_LIMIT);
+  // A re-run of a default-branch run measures the same commit again (#75). Its snapshot replaces
+  // the trailing entry for that commit, so one commit is never charted twice. Only the last entry is
+  // compared, and a snapshot without a commit (--new mode, schema 1.0) is always appended.
+  const sha = commitShaOf(snapshot);
+  const replaces = sha !== '' && snapshots.length > 0 && commitShaOf(snapshots[snapshots.length - 1]) === sha;
+  const combined = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot];
+  const dropped = Math.max(0, combined.length - limit);
+  snapshots = combined.slice(-limit);
+  const droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
   const treeEntries: any[] = [
     { path: historyFile, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` },
   ];
@@ -153,11 +179,34 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
 
   if (branchExists) {
     await octokit.rest.git.updateRef({ owner, repo, ref: `heads/${branch}`, sha: commit.data.sha, force: false });
-    core.info(`Added the snapshot to ${historyFile} on ${branch} (${snapshots.length} snapshots).`);
+    core.info(replaces
+      ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${historyFile} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
+      : `Added the snapshot to ${historyFile} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
     if (writeBadge) core.info(`Updated ${BADGE_FILE} on ${branch}.`);
     if (options.trend) core.info(`Updated ${TREND_FILE} on ${branch}.`);
   } else {
     await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
     core.info(`Created branch ${branch} with ${historyFile} (${snapshots.length} snapshot).`);
+  }
+}
+
+// commitShaOf reads a snapshot's top-level commit_sha, or '' when it has none.
+function commitShaOf(snapshot: unknown): string {
+  const sha = typeof snapshot === 'object' && snapshot !== null ? (snapshot as { commit_sha?: unknown }).commit_sha : undefined;
+  return typeof sha === 'string' ? sha : '';
+}
+
+// canWriteHistory asks the repository API whether the token can push (#74). It returns undefined
+// when that cannot be told: no permissions in the answer, or the request failed. It never throws.
+export async function canWriteHistory(token: string): Promise<boolean | undefined> {
+  try {
+    const octokit = github.getOctokit(token);
+    const { data } = await octokit.rest.repos.get(github.context.repo);
+    const push = (data as { permissions?: { push?: unknown } }).permissions?.push;
+    return typeof push === 'boolean' ? push : undefined;
+  } catch (e) {
+    const status = typeof e === 'object' && e !== null ? (e as { status?: unknown }).status : undefined;
+    core.info(`Could not check whether the token can write ${HISTORY_FILE}${status ? ` (HTTP ${status})` : ''}; the write is tried as usual.`);
+    return undefined;
   }
 }
