@@ -24,7 +24,7 @@ jobs:
           git clone --depth 1 https://github.com/BudgetGate/soroban-budget-core.git /tmp/core
           cd /tmp/core
           go build -o /tmp/budget-core .
-          echo "CORE_COMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+          echo "CORE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -47,7 +47,6 @@ jobs:
         with:
           binary-path: /tmp/budget-core
           fixture-path: budget/fixture.json
-          network: testnet
 
       - name: Report likely cause of failure
         if: steps.run.outcome == 'failure'
