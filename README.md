@@ -14,9 +14,43 @@
 
 A GitHub Action that runs [soroban-budget-core](https://github.com/BudgetGate/soroban-budget-core) on your Soroban contract calls, comments the cost report on the pull request, and fails the check when a function's cost regresses.
 
+### What the report looks like
+
+Real reports from the public test repository [`budgetgate-action-test`](https://github.com/BudgetGate/budgetgate-action-test), as posted on its pull requests.
+
+**A regression fails the check.** A contract change made `bump` cost more on four of five metrics ([PR #11](https://github.com/BudgetGate/budgetgate-action-test/pull/11#issuecomment-6500058093), [run](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40898146078)):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-regression-dark.png"><img src="docs/images/report-regression-light.png" width="760" alt="Budget Gate report, badge Regression Detected. Function bump: CPU instructions 291573 to 449005 (+53.99%, 0.11% of the network limit), write bytes 80 to 380 (+375%), read entries 3 to 6 (+100%), write entries 1 to 4 (+300%), all marked REGRESSION; read bytes unchanged at 0, OK."></picture>
+
+**No change passes** ([PR #7](https://github.com/BudgetGate/budgetgate-action-test/pull/7#issuecomment-6493506793), [run](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40853059748)):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-passing-dark.png"><img src="docs/images/report-passing-light.png" width="760" alt="Budget Gate report, badge Passing. Function bump: CPU instructions 291573, read bytes 0, write bytes 80, read entries 3, write entries 1, each equal to the baseline with a delta of 0 and status OK."></picture>
+
+<details>
+<summary>How to read the table, the first run without a baseline, and a failed run</summary>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-how-to-read-dark.png"><img src="docs/images/report-how-to-read-light.png" width="805" alt="The regression report above with its columns numbered. 1 Baseline: the cost measured on the base branch. 2 New: the cost measured for this pull request. 3 Delta and % Change: New minus Baseline, and that as a share of Baseline. 4 % of Cap: the share of the network per-transaction limit for that metric the call uses. 5 Status: REGRESSION fails the check; OK and NEW do not."></picture>
+
+The first run on a repository has no baseline yet, so every function is new and the check passes; the default-branch run then saves one ([PR #27](https://github.com/BudgetGate/budgetgate-action-test/pull/27#issuecomment-7777671330), [run](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/49844009111); the first 5 of 30 rows):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-no-baseline-dark.png"><img src="docs/images/report-no-baseline-light.png" width="760" alt="Budget Gate report, badge Passing, with the note No baseline found: every function is shown as NEW. Function bump: CPU instructions 291573, write bytes 80, read entries 3, write entries 1, baseline n/a, status NEW."></picture>
+
+When core fails, for example on a bad fixture, the report is replaced by a note that links the run; core's error output stays in the log ([PR #1](https://github.com/BudgetGate/budgetgate-action-test/pull/1#issuecomment-6474905442), [run](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40728868808)):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/report-failed-dark.png"><img src="docs/images/report-failed-light.png" width="760" alt="Budget Gate report, badge Run Failed: The latest run failed: soroban-budget-core exited with code 2 and did not produce a report. Any earlier report for this PR is out of date. See the workflow run for the error."></picture>
+
+</details>
+
+The pictures are made by `node scripts/report-pictures.mjs` from these comments; see [CONTRIBUTING.md](CONTRIBUTING.md#report-pictures).
+
 **Documentation:** [budgetgate.github.io/docs/action](https://budgetgate.github.io/docs/action/).
 
 > **Status:** early-stage. Not audited and not production-ready.
+
+- **What it does:** Simulates your Soroban fixture calls on each PR, compares CPU, memory, and fee costs against your baseline, comments the diff on the PR, and fails on regressions.
+- **What it does not do:** It does not build or deploy your contract for you (unless you add a build/deploy step), and it does not submit transactions on-chain unless `execute: 'true'` is set.
+- **Cost:** Free to run on GitHub-hosted runners using public Soroban testnet RPC (no paid RPC or external service required).
+- **Permissions:** `contents: read` (plus `contents: write` if using `history-branch` or saving baselines, and `pull-requests: write` for PR comments).
 
 ## Usage
 
@@ -45,6 +79,12 @@ permissions:
   contents: read
   pull-requests: write
 
+# One run per pull request: a newer push cancels the older run, so two runs cannot both post a
+# comment. Pushes are grouped by commit, so a default-branch run (and its baseline) is never dropped.
+concurrency:
+  group: budget-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   budget:
     runs-on: ubuntu-latest
@@ -72,6 +112,10 @@ jobs:
 - **Merge queues:** on a `merge_group` event the baseline for the group's base commit is used, the report goes to the job summary, and no baseline or history is saved from the queue run.
 - **Separate comments:** `comment-id` gives a measurement its own comment, so two measurements on one pull request no longer overwrite each other. Without it the marker is the original one and existing comments keep being updated.
 - **Pull requests cannot replace the checker:** on a pull request, a core binary (`binary-path`, or the default `./budget-core`) or a `new-path` snapshot that is committed in the repository fails the run, since the pull request could change it. Use `binary-version`, or build core in an earlier step without committing it.
+
+**What is checked before saving.** A snapshot becomes the baseline (and, with `history-branch`, a history entry) only if it is one core reads, following core's [`SCHEMA.md`](https://github.com/BudgetGate/soroban-budget-core/blob/main/SCHEMA.md): `schema_version` `1.0` or `2.0`, at least one function, a unique non-empty `name` for each, and metrics that are numbers of at least 0 (`memory_bytes` and the entry counts may be `null`). Otherwise a warning says why, nothing is saved and the previous baseline stays; the run's result does not change. A snapshot with fewer than half of the baseline's functions is saved with a warning that names both numbers. A cached baseline gets the same check when it is restored, and an existing `history.json` is never overwritten when it is not valid JSON or has an entry without `schema_version` and `functions`: the warning says how to repair it. The Action does not judge the measured values: whether a cost is right is what the comparison is for.
+
+**History size.** `history.json` keeps the last 200 snapshots, compact with one snapshot per line (about 775 KB for 200 snapshots of 20 functions; files written indented by v0.2.4 and earlier are converted on the next write). Each default-branch push adds one commit to the history branch; Git stores each version compressed and packs them as deltas, so the branch grows by roughly the added line per push. To see what a file holds, run `node scripts/history-stats.mjs history.json`. To shorten the branch, replace it with a single commit holding the current file, while no default-branch run is writing (a run that writes at the same time retries, then warns): `git fetch origin budgetgate-history && git checkout --orphan history-squash FETCH_HEAD && git commit -m "Squash the Budget Gate history" && git push --force origin history-squash:budgetgate-history`.
 
 ## Inputs
 
@@ -103,6 +147,11 @@ jobs:
 | `max-write-bytes-increase` | No | — (off) | Passed to core as `--max-write-bytes-increase`. |
 | `max-read-entries-increase` | No | — (off) | Passed to core as `--max-read-entries-increase`. |
 | `max-write-entries-increase` | No | — (off) | Passed to core as `--max-write-entries-increase`. |
+| `history-limit` | No | `200` | Maximum number of snapshots to keep in `history.json` (whole number from `1` to `2000`). Lowering it trims older snapshots on the next write and logs how many were dropped. Roughly 200 snapshots of a 20-function contract are ~1 MB. |
+| `history-file` | No | `history.json` | Path of the history file on `history-branch`, such as `contracts/token/history.json`, to keep one history per contract. Relative, with `/` between folders. |
+| `allow-unsafe-event` | No | `false` | `true` confirms a `pull_request_target` or `workflow_run` setup is safe: it silences the warning and allows `execute: true` there. |
+| `skip` | No | `false` | `true` ends the step early without measuring or saving a baseline, and marks the summary and an existing PR comment as skipped. |
+| `language` | No | `en` | Language of the Action's own report text: `en` or `es`. |
 | `comment-id` | No | — | Identity for the PR comment, so separate measurements on one pull request keep separate comments (letters, digits, `.`, `_` or `-`). |
 | `post-comment` | No | `false` | Post a ready report from `report-path` instead of measuring, for `workflow_run` posting on fork pull requests. |
 | `report-path` | No | — | Path to write the report file when measuring (for fork workflows), or to read and post when `post-comment` is `true`. |
@@ -122,6 +171,8 @@ jobs:
           cap-warning-pct: '50'
           fail-on-cap-warning: 'true'
 ```
+
+Inputs are checked before anything is downloaded or run. `binary-version` must be a release version such as `0.2.8` (no leading `v`) or `latest`; the file at `fixture-path`, or else at `new-path` (default `new.json`), must exist. `rpc-url` without `fixture-path` is ignored with a warning, and so is a `baseline-path` that is a directory.
 
 ## Outputs
 
@@ -161,7 +212,9 @@ jobs:
 
 ## Examples
 
-[`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a single-contract workflow with a committed fixture, and a monorepo workflow that only runs when contract code changes.
+[`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a single-contract workflow with a committed fixture, a monorepo workflow that only runs when contract code changes, and a chat notification workflow (`notify-chat.yml`) for Slack, Discord, or Microsoft Teams/JSON webhooks on regressions, failures, and recoveries.
+
+In `build-fixture.sh`, set `OPTIMIZE=true` to pass `--optimize` to `stellar contract build` and deploy the `.optimized.wasm` output (off by default; `CARGO_PROFILE` and `CARGO_FEATURES` are also supported). Measure the build you actually deploy, and generate a new baseline whenever you switch build options.
 
 ## Development
 
@@ -185,6 +238,57 @@ Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-
 
 See [SECURITY.md](SECURITY.md).
 
+**Avoid `pull_request_target` and `workflow_run` when building PR code:**
+1. A fork opens a pull request with modified build scripts or contract code.
+2. `pull_request_target` (and `workflow_run`) runs in the base repository's context with a write `GITHUB_TOKEN` and repository secrets.
+3. Checking out and building the PR's commit lets untrusted code read those secrets or push to the repository.
+
+Use `pull_request` instead. When `pull_request_target` or `workflow_run` is detected, the Action logs a warning (and blocks `execute: true` so `BUDGET_GATE_SECRET_KEY` is not exposed) unless `allow-unsafe-event: true` is set to confirm the setup is safe.
+
 ## License
 
 [MIT](LICENSE)
+
+### Skipping measurement (`skip`)
+
+Pass `skip: true` (for example from a previous path-filter step; see [examples/skip-docs-only.yml](./examples/skip-docs-only.yml)) to end the step early without measuring or saving a baseline. The job summary notes the skipped commit, `outputs.result` is set to `skipped`, and any existing BudgetGate PR comment is updated so it does not leave an earlier commit's pass/fail status looking current.
+
+Commit messages are intentionally not read by the Action itself because pull request authors control commit messages and could otherwise bypass a required check silently.
+
+### Report language (`language`)
+
+Set `language` (`en` or `es`, default `en`) to translate the Action's own heading, notes, and footer. Core's resource table and workflow logs remain in English. Unknown language values fail with the list of available languages.
+
+## Verifying a release
+
+Every tagged release attests `dist/**` with `actions/attest-build-provenance`. To verify a tagged version's bundled code against its source commit:
+
+```bash
+gh attestation verify dist/index.js --repo BudgetGate/soroban-budget-action
+```
+
+## Multiple contracts (`history-file`)
+
+Use `history-file` to keep a separate history file per contract on the same `history-branch`:
+
+```yaml
+- name: Budget Gate (token)
+  uses: BudgetGate/soroban-budget-action@v0.2.4
+  with:
+    fixture-path: contracts/token/fixture.json
+    baseline-path: contracts/token/baseline.json
+    history-branch: budgetgate-history
+    history-file: contracts/token/history.json
+
+- name: Budget Gate (vault)
+  uses: BudgetGate/soroban-budget-action@v0.2.4
+  with:
+    fixture-path: contracts/vault/fixture.json
+    baseline-path: contracts/vault/baseline.json
+    history-branch: budgetgate-history
+    history-file: contracts/vault/history.json
+```
+
+To chart one contract, paste its file's raw URL into the dashboard's data source field:
+- Token: `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/contracts/token/history.json`
+- Vault: `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/contracts/vault/history.json`

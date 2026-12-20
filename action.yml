@@ -1,6 +1,10 @@
 name: 'Soroban Resource Budget Guard'
-description: 'Automated CI-native tracking of Soroban smart contract resource costs.'
+description: 'Track Soroban contract CPU instructions, read/write bytes and footprint entries in CI, and fail on regressions.'
 author: 'BudgetGate'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
 
 inputs:
   github-token:
@@ -32,8 +36,16 @@ inputs:
     required: false
     default: 'false'
   history-branch:
-    description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
+    description: 'Branch to keep history JSON files on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  history-file:
+    description: 'Path of the history JSON file on history-branch (e.g. contracts/token/history.json). Defaults to history.json'
+    required: false
+    default: 'history.json'
+  history-limit:
+    description: 'Maximum number of snapshots to keep in history.json (whole number from 1 to 2000, default 200)'
+    required: false
+    default: '200'
   comment-id:
     description: 'Identity for the PR comment, so separate measurements on one pull request keep separate comments (letters, digits, ., _ or -)'
     required: false
@@ -88,6 +100,18 @@ inputs:
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
+  allow-unsafe-event:
+    description: 'true to silence the warning and allow execute: true when running on pull_request_target or workflow_run'
+    required: false
+    default: 'false'
+  skip:
+    description: 'true to skip measurement early, mark the summary and any existing PR comment as skipped, and save no baseline'
+    required: false
+    default: 'false'
+  language:
+    description: 'Language for the Action report text (en, es). Defaults to en'
+    required: false
+    default: 'en'
 
   max-delta-pct:
     description: 'Passed to core as --max-delta-pct: the largest increase, in percent, of any metric before it is a regression (core defaults to 10; 0 turns it off). Empty uses core''s default'
@@ -118,7 +142,7 @@ outputs:
   regression_detected:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
   result:
-    description: 'pass, regression or error: what decided the step. Set on every run, including invalid inputs. With execute, regression also covers a call that failed on the network'
+    description: 'pass, regression, skipped or error: what decided the step. Set on every run, including invalid inputs; skipped when skip is true. With execute, regression also covers a call that failed on the network'
   functions_measured:
     description: 'Number of functions in the compared snapshot; empty when core failed before writing it'
   baseline_found:

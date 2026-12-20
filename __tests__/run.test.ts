@@ -172,7 +172,7 @@ describe('soroban-budget-action', () => {
       event('refs/heads/main', 'schedule');
       mockGetInput.mockImplementation(inputs({ 'save-on': 'push,schedule' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -185,7 +185,7 @@ describe('soroban-budget-action', () => {
       event('refs/heads/release/1.2', 'push');
       mockGetInput.mockImplementation(inputs({ 'baseline-branches': 'main,release/*' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -212,7 +212,7 @@ describe('soroban-budget-action', () => {
       });
       mockGetInput.mockImplementation(inputs({ 'save-on': 'pull_request', 'baseline-branches': '*' }));
       mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[]}');
+        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -321,6 +321,48 @@ describe('soroban-budget-action', () => {
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not accepting the regression'));
       expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
       expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+    });
+
+    it('warns on pull_request_target and blocks execute unless allow-unsafe-event is true', async () => {
+      const { checkUnsafeEvent } = require('../src/run');
+      const core = require('@actions/core');
+      const github = require('@actions/github');
+      const origEvent = github.context.eventName;
+      github.context.eventName = 'pull_request_target';
+      const warnSpy = jest.spyOn(core, 'warning').mockImplementation(() => {});
+      const infoSpy = jest.spyOn(core, 'info').mockImplementation(() => {});
+      try {
+        await checkUnsafeEvent(false, false);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('pull_request_target'));
+
+        await expect(checkUnsafeEvent(true, false)).rejects.toThrow('execute: true is blocked on pull_request_target');
+
+        warnSpy.mockClear();
+        await expect(checkUnsafeEvent(true, true)).resolves.toBeUndefined();
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('allow-unsafe-event=true'));
+      } finally {
+        github.context.eventName = origEvent;
+        warnSpy.mockRestore();
+        infoSpy.mockRestore();
+      }
+    });
+
+    it('warns on workflow_run and blocks execute unless allow-unsafe-event is true', async () => {
+      const { checkUnsafeEvent } = require('../src/run');
+      const core = require('@actions/core');
+      const github = require('@actions/github');
+      const origEvent = github.context.eventName;
+      github.context.eventName = 'workflow_run';
+      const warnSpy = jest.spyOn(core, 'warning').mockImplementation(() => {});
+      try {
+        await checkUnsafeEvent(false, false);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('workflow_run'));
+        await expect(checkUnsafeEvent(true, false)).rejects.toThrow('execute: true is blocked on workflow_run');
+      } finally {
+        github.context.eventName = origEvent;
+        warnSpy.mockRestore();
+      }
     });
   });
 });

@@ -1,0 +1,14 @@
+{
+  // See CONTRIBUTING.md ("Dev container"). No keys or tokens are configured here: nothing in the
+  // container can sign, deploy or push unless you add credentials yourself.
+  "name": "soroban-budget-action",
+  "build": { "dockerfile": "Dockerfile" },
+  // .npmrc sets ignore-scripts=true, so installing runs no dependency's code.
+  "postCreateCommand": "npm ci",
+  "remoteUser": "node",
+  "customizations": {
+    "vscode": {
+      "extensions": ["oxc.oxc-vscode", "timonwong.shellcheck"]
+    }
+  }
+}
