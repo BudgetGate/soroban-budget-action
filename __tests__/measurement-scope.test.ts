@@ -19,9 +19,16 @@ describe('scoping the baseline per measurement', () => {
     mockRestoreCache.mockResolvedValue(undefined);
     mockSaveCache.mockResolvedValue(1);
     mockGetInput.mockImplementation(inputs(overrides));
+    // The Action checks that the fixture exists before running core (#68).
+    for (const file of [overrides['fixture-path'], overrides['new-path']]) {
+      if (!file) continue;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{}');
+    }
     mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
       fs.mkdirSync(path.dirname(snapshotOf(args)), { recursive: true });
-      fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[]}');
+      // One function: a snapshot with none is not saved at all (#199).
+      fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[{"name":"f"}]}');
       return 0;
     });
     await run();

@@ -1,0 +1,81 @@
+name: Release audit
+
+# Users run the released bundle, not main, and its dependencies can get an advisory after it was
+# published. Every week this audits the runtime dependencies (the ones bundled into dist/) of both
+# the newest release and main, and the summary says which of the two is affected. Only the
+# lockfile is read: nothing is installed and no dependency code runs. Fails on any runtime advisory
+# in either; CONTRIBUTING.md ("Runtime advisories") says what to do then.
+on:
+  schedule:
+    - cron: "53 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24.x'
+
+    - name: Find the newest release
+      id: release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+        echo "Newest release: $tag"
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ steps.release.outputs.tag }}
+        path: release
+        persist-credentials: false
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: main
+        path: main
+        persist-credentials: false
+
+    - name: Audit the release and main
+      env:
+        TAG: ${{ steps.release.outputs.tag }}
+      run: |
+        # audit <dir> <label>: prints the counts and returns 1 on any runtime advisory, 2 when npm
+        # audit could not run (for example, the registry is down), which fails the job too.
+        audit() {
+          local out code
+          out="$(cd "$1" && npm audit --omit=dev --package-lock-only --json)"
+          code=$?
+          if ! counts="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s).metadata.vulnerabilities;process.stdout.write(`${v.total} (critical ${v.critical}, high ${v.high}, moderate ${v.moderate}, low ${v.low})`)})')"; then
+            echo "$2: npm audit did not run (exit code $code)"
+            return 2
+          fi
+          echo "$2: $counts runtime advisories"
+          [ "$code" -eq 0 ]
+        }
+        release=0; audit release "Release $TAG" || release=$?
+        head=0; audit main "main" || head=$?
+        if [ "$release" -eq 2 ] || [ "$head" -eq 2 ]; then
+          verdict="The audit could not run; nothing is known about the dependencies."
+        elif [ "$release" -ne 0 ] && [ "$head" -ne 0 ]; then
+          verdict="Both the release $TAG and main are affected: fix main, then release."
+        elif [ "$release" -ne 0 ]; then
+          verdict="Only the release $TAG is affected: main is already fixed, so release it."
+        elif [ "$head" -ne 0 ]; then
+          verdict="Only main is affected: users of $TAG are not, but fix it before the next release."
+        else
+          verdict="Neither the release $TAG nor main has a runtime advisory."
+        fi
+        echo "$verdict"
+        echo "$verdict" >> "$GITHUB_STEP_SUMMARY"
+        if [ "$release" -ne 0 ] || [ "$head" -ne 0 ]; then
+          echo "::error::$verdict"
+          exit 1
+        fi

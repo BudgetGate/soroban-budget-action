@@ -1,1 +1,11 @@
 .github/avatar.png
+docs/images/report-regression-light.png
+docs/images/report-regression-dark.png
+docs/images/report-passing-light.png
+docs/images/report-passing-dark.png
+docs/images/report-no-baseline-light.png
+docs/images/report-no-baseline-dark.png
+docs/images/report-failed-light.png
+docs/images/report-failed-dark.png
+docs/images/report-how-to-read-light.png
+docs/images/report-how-to-read-dark.png

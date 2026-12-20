@@ -1,6 +1,10 @@
 name: 'Soroban Resource Budget Guard'
-description: 'Automated CI-native tracking of Soroban smart contract resource costs.'
+description: 'Track Soroban contract CPU instructions, read/write bytes and footprint entries in CI, and fail on regressions.'
 author: 'BudgetGate'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
 
 inputs:
   github-token:
@@ -32,8 +36,16 @@ inputs:
     required: false
     default: 'false'
   history-branch:
-    description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. When the cache has no baseline, a pull request compares against the base commit''s snapshot there, else the newest. Off when empty'
+    description: 'Branch to keep history JSON files on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. When the cache has no baseline, a pull request compares against the base commit''s snapshot there, else the newest. Off when empty'
     required: false
+  history-file:
+    description: 'Path of the history JSON file on history-branch (e.g. contracts/token/history.json). Defaults to history.json'
+    required: false
+    default: 'history.json'
+  history-limit:
+    description: 'Maximum number of snapshots to keep in history.json (whole number from 1 to 2000, default 200)'
+    required: false
+    default: '200'
   comment-id:
     description: 'Identity for the PR comment, so separate measurements on one pull request keep separate comments (letters, digits, ., _ or -)'
     required: false
@@ -88,10 +100,63 @@ inputs:
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
+  allow-unsafe-event:
+    description: 'true to silence the warning and allow execute: true when running on pull_request_target or workflow_run'
+    required: false
+    default: 'false'
+  skip:
+    description: 'true to skip measurement early, mark the summary and any existing PR comment as skipped, and save no baseline'
+    required: false
+    default: 'false'
+  language:
+    description: 'Language for the Action report text (en, es). Defaults to en'
+    required: false
+    default: 'en'
+
+  max-delta-pct:
+    description: 'Passed to core as --max-delta-pct: the largest increase, in percent, of any metric before it is a regression (core defaults to 10; 0 turns it off). Empty uses core''s default'
+    required: false
+  cap-warning-pct:
+    description: 'Passed to core as --cap-warning-pct: the share of a network limit, in percent, at which core warns (core defaults to 80; 0 turns it off). Empty uses core''s default'
+    required: false
+  fail-on-cap-warning:
+    description: 'true passes --fail-on-cap-warning to core, so a cap warning fails the step like a regression. Empty or false passes nothing'
+    required: false
+  max-cpu-increase:
+    description: 'Passed to core as --max-cpu-increase: the largest absolute increase in CPU instructions before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  max-read-bytes-increase:
+    description: 'Passed to core as --max-read-bytes-increase: the largest absolute increase in read bytes before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  max-write-bytes-increase:
+    description: 'Passed to core as --max-write-bytes-increase: the largest absolute increase in write bytes before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  max-read-entries-increase:
+    description: 'Passed to core as --max-read-entries-increase: the largest absolute increase in read entries before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  max-write-entries-increase:
+    description: 'Passed to core as --max-write-entries-increase: the largest absolute increase in write entries before it is a regression (core defaults to 0, off). Empty uses core''s default'
+    required: false
+  annotations:
+    description: 'true to emit at most one workflow annotation (attached to a committed fixture-path on regression, or without a file on failure / generated fixtures), false to disable annotations (default true)'
+    required: false
+    default: 'true'
+  collapse-report:
+    description: 'When to fold the report table in the PR comment: auto (folds passing reports over 30 lines), always or never (default auto)'
+    required: false
+    default: 'auto'
 
 outputs:
   regression_detected:
-    description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
+    description: 'Boolean string true if core exited 1 and no override-label accepted it: a regression or, with execute, a call that failed on the network. false on every other run, including a run that failed before core reported'
+  result:
+    description: 'pass, regression, skipped or error: what decided the step. Set on every run, including invalid inputs; skipped when skip is true. With execute, regression also covers a call that failed on the network'
+  functions_measured:
+    description: 'Number of functions in the compared snapshot; empty when core failed before writing it'
+  baseline_found:
+    description: 'Boolean string false when no baseline was found and every function was compared against an empty one; empty when the run failed before looking'
+  regression_accepted:
+    description: 'Boolean string true when a regression was accepted with override-label (result is then pass)'
 
 runs:
   using: 'node24'

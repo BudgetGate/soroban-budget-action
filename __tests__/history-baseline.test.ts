@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as fs from 'fs';
+import * as path from 'path';
 import { BASELINE_CACHE_PATH, baselineCachePrefix, measurementScope } from '../src/baseline';
 import { run } from '../src/run';
 import { mockCreateComment, mockExec, mockGetInput, mockPaginate, mockRestoreCache, mockSetFailed } from './helpers/mocks';
@@ -75,8 +76,8 @@ describe('restoring the baseline from the history branch', () => {
     ['the history is empty', () => getContent.mockResolvedValue(history([])), 'has no snapshot to use instead'],
     ['the file is not a history', () => getContent.mockResolvedValue({ data: { type: 'file', sha: 's', size: 2, content: Buffer.from('{}').toString('base64') } }), 'Could not read history.json'],
     ['the GitHub API fails', () => getContent.mockRejectedValue(Object.assign(new Error('Server Error'), { status: 500 })), 'Could not read history.json'],
-    ['the snapshot has no functions', () => getContent.mockResolvedValue(history([{ schema_version: '2.0', commit_sha: 'basesha' }])), 'not used as a baseline'],
-    ['the snapshot has no schema_version', () => getContent.mockResolvedValue(history([{ commit_sha: 'basesha', functions: [] }])), 'not used as a baseline'],
+    ['the snapshot has no functions', () => getContent.mockResolvedValue(history([{ schema_version: '2.0', commit_sha: 'basesha' }])), 'is not a snapshot'],
+    ['the snapshot has no schema_version', () => getContent.mockResolvedValue(history([{ commit_sha: 'basesha', functions: [] }])), 'is not a snapshot'],
   ])('falls back to an empty baseline, with a warning, when %s', async (_label, setUp, warning) => {
     setUp();
 
@@ -98,7 +99,12 @@ describe('restoring the baseline from the history branch', () => {
   });
 
   it('never reads the history when the cache has a baseline', async () => {
-    mockRestoreCache.mockResolvedValue(`${baselineCachePrefix(measurementScope('fixture.json', ''))}basesha`);
+    // A restore writes the cached snapshot, as @actions/cache does; it must pass the check (#199).
+    mockRestoreCache.mockImplementation(async () => {
+      fs.mkdirSync(path.dirname(BASELINE_CACHE_PATH), { recursive: true });
+      fs.writeFileSync(BASELINE_CACHE_PATH, '{"schema_version":"2.0","functions":[{"name":"f"}]}');
+      return `${baselineCachePrefix(measurementScope('fixture.json', ''))}basesha`;
+    });
 
     await run();
 
