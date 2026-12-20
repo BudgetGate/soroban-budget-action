@@ -50,6 +50,7 @@ export function statusBadge(status: RunStatus): string {
 }
 
 // statusHeader is the top of every report: the status line, the title, then the badge if asked for.
-export function statusHeader(status: RunStatus, badge: boolean): string {
-  return `${statusLine(status)}\n\n### 📊 Soroban Resource Budget Report${badge ? `\n\n${statusBadge(status)}` : ''}`;
+// heading is the report title; with comment-id set it names the report (commentHeading).
+export function statusHeader(status: RunStatus, badge: boolean, heading = '### 📊 Soroban Resource Budget Report'): string {
+  return `${statusLine(status)}\n\n${heading}${badge ? `\n\n${statusBadge(status)}` : ''}`;
 }
