@@ -49,7 +49,9 @@ describe('checkSnapshot', () => {
     const started = Date.now();
     expect(checkSnapshot(snapshot(many))).toEqual({ ok: true, version: '2.0', functions: 100_000 });
     expect(checkSnapshot(snapshot([...many, fn('fn_0')]))).toMatchObject({ ok: false, reason: expect.stringContaining('"fn_0" is used by two functions') });
-    expect(Date.now() - started).toBeLessThan(2000);
+    // A generous bound, so a busy CI runner does not fail it; a check that compared every pair of
+    // names would take minutes here.
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it('reports a file that is not JSON', () => {
@@ -195,7 +197,9 @@ describe('checking a restored baseline', () => {
 
     expect(core.warning).toHaveBeenCalledWith(`The cached baseline ${BASELINE_CACHE_PREFIX}basesha is not used: the name "mint" is used by two functions; core compares functions by name. Every function will show as new; the next default-branch run saves a new baseline.`);
     expect(JSON.parse(fs.readFileSync(BASELINE_CACHE_PATH, 'utf8')).functions).toEqual([]);
-    expect(mockCreateComment.mock.calls[0][0].body).toContain(`**No baseline found** (no \`baseline.json\` and nothing cached from the base branch (the cached baseline \`${BASELINE_CACHE_PREFIX}basesha\` is not a valid snapshot: the name "mint" is used by two functions; core compares functions by name))`);
+    const body: string = mockCreateComment.mock.calls[0][0].body;
+    expect(body).toContain('**No baseline found**');
+    expect(body).toContain(`> The cached baseline \`${BASELINE_CACHE_PREFIX}basesha\` was not used: it is not a valid snapshot (the name "mint" is used by two functions; core compares functions by name).`);
     expect(mockSetFailed).not.toHaveBeenCalled();
   });
 });

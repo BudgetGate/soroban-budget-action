@@ -47,6 +47,11 @@ The pictures are made by `node scripts/report-pictures.mjs` from these comments;
 
 > **Status:** early-stage. Not audited and not production-ready.
 
+- **What it does:** Simulates your Soroban fixture calls on each PR, compares CPU, memory, and fee costs against your baseline, comments the diff on the PR, and fails on regressions.
+- **What it does not do:** It does not build or deploy your contract for you (unless you add a build/deploy step), and it does not submit transactions on-chain unless `execute: 'true'` is set.
+- **Cost:** Free to run on GitHub-hosted runners using public Soroban testnet RPC (no paid RPC or external service required).
+- **Permissions:** `contents: read` (plus `contents: write` if using `history-branch` or saving baselines, and `pull-requests: write` for PR comments).
+
 ## Usage
 
 Short steps:
@@ -73,6 +78,12 @@ on:
 permissions:
   contents: read
   pull-requests: write
+
+# One run per pull request: a newer push cancels the older run, so two runs cannot both post a
+# comment. Pushes are grouped by commit, so a default-branch run (and its baseline) is never dropped.
+concurrency:
+  group: budget-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   budget:
@@ -119,10 +130,13 @@ jobs:
 | `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
 | `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
+| `history-limit` | No | `200` | Maximum number of snapshots to keep in `history.json` (whole number from `1` to `2000`). Lowering it trims older snapshots on the next write and logs how many were dropped. Roughly 200 snapshots of a 20-function contract are ~1 MB. |
 | `comment-id` | No | — | Identity for the PR comment, so separate measurements on one pull request keep separate comments (letters, digits, `.`, `_` or `-`). |
 | `post-comment` | No | `false` | Post a ready report from `report-path` instead of measuring, for `workflow_run` posting on fork pull requests. |
 | `report-path` | No | — | Path to write the report file when measuring (for fork workflows), or to read and post when `post-comment` is `true`. |
 | `pr-number` | No | — | Pull request number the report belongs to; validated against the workflow run when posting. |
+
+Inputs are checked before anything is downloaded or run. `binary-version` must be a release version such as `0.2.8` (no leading `v`) or `latest`; the file at `fixture-path`, or else at `new-path` (default `new.json`), must exist. `rpc-url` without `fixture-path` is ignored with a warning, and so is a `baseline-path` that is a directory.
 
 ## Outputs
 
@@ -132,7 +146,9 @@ jobs:
 
 ## Examples
 
-[`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a single-contract workflow with a committed fixture, and a monorepo workflow that only runs when contract code changes.
+[`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a single-contract workflow with a committed fixture, a monorepo workflow that only runs when contract code changes, and a chat notification workflow (`notify-chat.yml`) for Slack, Discord, or Microsoft Teams/JSON webhooks on regressions, failures, and recoveries.
+
+In `build-fixture.sh`, set `OPTIMIZE=true` to pass `--optimize` to `stellar contract build` and deploy the `.optimized.wasm` output (off by default; `CARGO_PROFILE` and `CARGO_FEATURES` are also supported). Measure the build you actually deploy, and generate a new baseline whenever you switch build options.
 
 ## Development
 
@@ -156,6 +172,57 @@ Questions and ideas: [GitHub Discussions](https://github.com/BudgetGate/soroban-
 
 See [SECURITY.md](SECURITY.md).
 
+**Avoid `pull_request_target` and `workflow_run` when building PR code:**
+1. A fork opens a pull request with modified build scripts or contract code.
+2. `pull_request_target` (and `workflow_run`) runs in the base repository's context with a write `GITHUB_TOKEN` and repository secrets.
+3. Checking out and building the PR's commit lets untrusted code read those secrets or push to the repository.
+
+Use `pull_request` instead. When `pull_request_target` or `workflow_run` is detected, the Action logs a warning (and blocks `execute: true` so `BUDGET_GATE_SECRET_KEY` is not exposed) unless `allow-unsafe-event: true` is set to confirm the setup is safe.
+
 ## License
 
 [MIT](LICENSE)
+
+### Skipping measurement (`skip`)
+
+Pass `skip: true` (for example from a previous path-filter step; see [examples/skip-docs-only.yml](./examples/skip-docs-only.yml)) to end the step early without measuring or saving a baseline. The job summary notes the skipped commit, `outputs.result` is set to `skipped`, and any existing BudgetGate PR comment is updated so it does not leave an earlier commit's pass/fail status looking current.
+
+Commit messages are intentionally not read by the Action itself because pull request authors control commit messages and could otherwise bypass a required check silently.
+
+### Report language (`language`)
+
+Set `language` (`en` or `es`, default `en`) to translate the Action's own heading, notes, and footer. Core's resource table and workflow logs remain in English. Unknown language values fail with the list of available languages.
+
+## Verifying a release
+
+Every tagged release attests `dist/**` with `actions/attest-build-provenance`. To verify a tagged version's bundled code against its source commit:
+
+```bash
+gh attestation verify dist/index.js --repo BudgetGate/soroban-budget-action
+```
+
+## Multiple contracts (`history-file`)
+
+Use `history-file` to keep a separate history file per contract on the same `history-branch`:
+
+```yaml
+- name: Budget Gate (token)
+  uses: BudgetGate/soroban-budget-action@v0.2.4
+  with:
+    fixture-path: contracts/token/fixture.json
+    baseline-path: contracts/token/baseline.json
+    history-branch: budgetgate-history
+    history-file: contracts/token/history.json
+
+- name: Budget Gate (vault)
+  uses: BudgetGate/soroban-budget-action@v0.2.4
+  with:
+    fixture-path: contracts/vault/fixture.json
+    baseline-path: contracts/vault/baseline.json
+    history-branch: budgetgate-history
+    history-file: contracts/vault/history.json
+```
+
+To chart one contract, paste its file's raw URL into the dashboard's data source field:
+- Token: `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/contracts/token/history.json`
+- Vault: `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/contracts/vault/history.json`

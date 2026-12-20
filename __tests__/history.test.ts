@@ -1,12 +1,14 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as fs from 'fs';
-import { BADGE_FILE, HISTORY_FILE, HISTORY_LIMIT, TREND_FILE } from '../src/history';
+import { BADGE_FILE, HISTORY_FILE, HISTORY_LIMIT, HISTORY_MAX_LIMIT, parseHistoryLimit, TREND_FILE, validateHistoryFile } from '../src/history';
 import { run } from '../src/run';
 import { mockGetInput, mockSetFailed, mockExec, mockPaginate } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   describe('history', () => {
+    // An earlier history entry: the history check (#199) needs schema_version and a functions array.
+    const snap = (commit_sha: string) => ({ schema_version: '2.0', commit_sha, functions: [] });
     const NEW_SNAPSHOT = { schema_version: '2.0', commit_sha: 'headsha', functions: [{ name: 'f', cpu_instructions: 42 }] };
     // An earlier snapshot in the history; the history only holds snapshots (#199).
     const entry = (sha: string) => ({ schema_version: '2.0', commit_sha: sha, functions: [] });
@@ -247,6 +249,232 @@ describe('soroban-budget-action', () => {
       expect(git.createRef).not.toHaveBeenCalled();
       expect(git.updateRef).not.toHaveBeenCalled();
       expect(git.createTree).not.toHaveBeenCalled();
+    });
+
+    describe('a re-run of the same commit (#75)', () => {
+      it('replaces the trailing snapshot for that commit instead of adding a second one', async () => {
+        repos.getContent.mockResolvedValue(existingHistory([snap('a'), snap('headsha')]));
+
+        await run();
+
+        expect(writtenSnapshots()).toEqual([snap('a'), NEW_SNAPSHOT]);
+        expect(git.updateRef).toHaveBeenCalled();
+        expect(core.info).toHaveBeenCalledWith(expect.stringContaining('Replaced the snapshot for headsha'));
+      });
+
+      it('appends when the last snapshot is from another commit', async () => {
+        repos.getContent.mockResolvedValue(existingHistory([snap('headsha'), snap('b')]));
+
+        await run();
+
+        // Only the trailing entry is compared; an earlier one for the same commit stays.
+        expect(writtenSnapshots()).toEqual([snap('headsha'), snap('b'), NEW_SNAPSHOT]);
+        expect(core.info).toHaveBeenCalledWith(expect.stringContaining('Added the snapshot'));
+      });
+
+      it.each([
+        // A new snapshot needs a function to pass the check before saving (#199).
+        { name: 'has no commit_sha', snapshot: { schema_version: '1.0', functions: [{ name: 'f', cpu_instructions: 1 }] } },
+        { name: 'has an empty commit_sha', snapshot: { schema_version: '2.0', commit_sha: '', functions: [{ name: 'f', cpu_instructions: 1 }] } },
+      ])('appends when the new snapshot $name', async ({ snapshot }) => {
+        mockExec.mockImplementation(async () => {
+          fs.writeFileSync('new.json', JSON.stringify(snapshot));
+          return 0;
+        });
+        repos.getContent.mockResolvedValue(existingHistory([snap(''), { schema_version: '1.0', functions: [] }]));
+
+        await run();
+
+        expect(writtenSnapshots()).toEqual([snap(''), { schema_version: '1.0', functions: [] }, snapshot]);
+      });
+
+      it(`keeps ${HISTORY_LIMIT} snapshots, ending with the new one, when it replaces in a full history`, async () => {
+        const full = Array.from({ length: HISTORY_LIMIT }, (_, i) => snap(i === HISTORY_LIMIT - 1 ? 'headsha' : `c${i}`));
+        repos.getContent.mockResolvedValue(existingHistory(full));
+
+        await run();
+
+        const written = writtenSnapshots();
+        expect(written).toHaveLength(HISTORY_LIMIT);
+        expect(written[0]).toEqual(snap('c0'));
+        expect(written[HISTORY_LIMIT - 1]).toEqual(NEW_SNAPSHOT);
+      });
+
+      it('compares again on a retry after another run wrote the history first', async () => {
+        repos.getContent
+          .mockResolvedValueOnce(existingHistory([snap('a')]))
+          .mockResolvedValueOnce({ data: { type: 'file', sha: 'newersha', content: Buffer.from(JSON.stringify({ snapshots: [snap('a'), snap('headsha')] })).toString('base64') } });
+        git.updateRef
+          .mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }))
+          .mockResolvedValueOnce({ data: {} });
+
+        await run();
+
+        expect(writtenSnapshots(1)).toEqual([snap('a'), NEW_SNAPSHOT]);
+      });
+    });
+
+    describe('checking up front that the token can write (#74)', () => {
+      beforeEach(() => {
+        repos.getContent.mockResolvedValue(existingHistory([]));
+      });
+
+      it('warns early with the permissions fix and still tries the write when the token cannot push', async () => {
+        repos.get = jest.fn().mockResolvedValue({ data: { permissions: { push: false, pull: true } } });
+
+        await run();
+
+        expect(repos.get).toHaveBeenCalledWith({ owner: 'test-owner', repo: 'test-repo' });
+        expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('permissions: contents: write'));
+        expect(repos.get.mock.invocationCallOrder[0]).toBeLessThan(mockExec.mock.invocationCallOrder[0]);
+        // The probe is not verified for every token type, so the write is tried anyway.
+        expect(git.updateRef).toHaveBeenCalled();
+        expect(mockSetFailed).not.toHaveBeenCalled();
+      });
+
+      it('writes the history without a warning when the token can push', async () => {
+        repos.get = jest.fn().mockResolvedValue({ data: { permissions: { push: true } } });
+
+        await run();
+
+        expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('contents: write'));
+        expect(writtenSnapshots()).toEqual([NEW_SNAPSHOT]);
+      });
+
+      it.each([
+        { name: 'the check fails', setup: () => jest.fn().mockRejectedValue(Object.assign(new Error('Server Error'), { status: 500 })) },
+        { name: 'the answer has no permissions', setup: () => jest.fn().mockResolvedValue({ data: { full_name: 'test-owner/test-repo' } }) },
+      ])('still tries the write, without warning, when $name', async ({ setup }) => {
+        repos.get = setup();
+
+        await run();
+
+        expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('contents: write'));
+        expect(git.updateRef).toHaveBeenCalled();
+        expect(mockSetFailed).not.toHaveBeenCalled();
+      });
+
+      it('never puts the token in the log', async () => {
+        repos.get = jest.fn().mockRejectedValue(Object.assign(new Error('Bad credentials'), { status: 401 }));
+
+        await run();
+
+        const logged = [...(core.info as jest.Mock).mock.calls, ...(core.warning as jest.Mock).mock.calls].flat().join('\n');
+        expect(logged).not.toContain('fake-token');
+        expect(core.info).toHaveBeenCalledWith(expect.stringContaining('HTTP 401'));
+      });
+
+      it.each([
+        { name: 'history-branch is empty', act: () => mockGetInput.mockImplementation(inputs({ 'history-branch': '' })) },
+        { name: 'the token is empty', act: () => mockGetInput.mockImplementation(inputs({ 'github-token': '' })) },
+        { name: 'the push is to another branch', act: () => push('refs/heads/feature') },
+      ])('makes no permission check when $name', async ({ act }) => {
+        repos.get = jest.fn();
+        act();
+
+        await run();
+
+        expect(repos.get).not.toHaveBeenCalled();
+      });
+    });
+
+    it('replaces a re-run snapshot and still trims to a lowered history-limit', async () => {
+      mockGetInput.mockImplementation(inputs({ 'history-limit': '2' }));
+      repos.getContent.mockResolvedValue(existingHistory([snap('a'), snap('b'), snap('headsha')]));
+
+      await run();
+
+      expect(writtenSnapshots()).toEqual([snap('b'), NEW_SNAPSHOT]);
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('dropped 1 older snapshot)'));
+    });
+
+    it('shortens the history when history-limit is lowered and logs how many were dropped', async () => {
+      mockGetInput.mockImplementation(inputs({ 'history-limit': '3' }));
+      const existing = Array.from({ length: 5 }, (_, i) => snap(`c${i}`));
+      repos.getContent.mockResolvedValue(existingHistory(existing));
+
+      await run();
+
+      const written = writtenSnapshots();
+      expect(written).toEqual([snap('c3'), snap('c4'), NEW_SNAPSHOT]);
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('dropped 3 older snapshots'));
+    });
+
+    it.each(['0', '-1', '1.5', 'abc', String(HISTORY_MAX_LIMIT + 1)])(
+      'fails before running core when history-limit is invalid (%s)',
+      async (bad) => {
+        mockGetInput.mockImplementation(inputs({ 'history-limit': bad }));
+
+        await run();
+
+        expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('history-limit'));
+        expect(mockExec).not.toHaveBeenCalled();
+      },
+    );
+
+    it('writes to a custom history-file path in a subfolder', async () => {
+      mockGetInput.mockImplementation(inputs({ 'history-file': 'contracts/token/history.json' }));
+      repos.getContent.mockRejectedValue(notFound);
+
+      await run();
+
+      expect(repos.getContent).toHaveBeenCalledWith({
+        owner: 'test-owner',
+        repo: 'test-repo',
+        path: 'contracts/token/history.json',
+        ref: 'budgetgate-history',
+      });
+      expect(tree()).toEqual([expect.objectContaining({ path: 'contracts/token/history.json', mode: '100644', type: 'blob' })]);
+      expect(git.updateRef).toHaveBeenCalled();
+      expect(core.info).toHaveBeenCalledWith(expect.stringContaining('contracts/token/history.json'));
+    });
+
+    it('fails the step when history-file is invalid', async () => {
+      mockGetInput.mockImplementation(inputs({ 'history-file': '../escape.json' }));
+
+      await run();
+
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Invalid history-file'));
+    });
+  });
+
+  describe('parseHistoryLimit', () => {
+    it('returns the default when empty', () => {
+      expect(parseHistoryLimit('')).toBe(HISTORY_LIMIT);
+      expect(parseHistoryLimit('   ')).toBe(HISTORY_LIMIT);
+    });
+
+    it('accepts whole numbers from 1 to HISTORY_MAX_LIMIT', () => {
+      expect(parseHistoryLimit('1')).toBe(1);
+      expect(parseHistoryLimit('50')).toBe(50);
+      expect(parseHistoryLimit(String(HISTORY_MAX_LIMIT))).toBe(HISTORY_MAX_LIMIT);
+
+    });
+  });
+
+  describe('validateHistoryFile', () => {
+    it.each([
+      ['', HISTORY_FILE],
+      ['  ', HISTORY_FILE],
+      ['history.json', 'history.json'],
+      ['contracts/token/history.json', 'contracts/token/history.json'],
+    ])('accepts %j -> %j', (input, expected) => {
+      expect(validateHistoryFile(input)).toBe(expected);
+    });
+
+    it.each([
+      '/abs/history.json',
+      '../escape.json',
+      'a/../../b.json',
+      './history.json',
+      'contracts\\token.json',
+      'bad:name.json',
+      'bad name.json',
+      'bad#name.json',
+      'a//b.json',
+      'dir/',
+    ])('rejects %j', (input) => {
+      expect(() => validateHistoryFile(input)).toThrow(/Invalid history-file/);
     });
   });
 });
