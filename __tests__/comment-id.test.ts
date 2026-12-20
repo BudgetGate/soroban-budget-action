@@ -266,6 +266,24 @@ describe('post-comment from workflow_run', () => {
     expect(mockUpdateComment).not.toHaveBeenCalled();
   });
 
+  it('does not warn about workflow_run in post-comment mode, which runs no pull request code', async () => {
+    workflowRunContext();
+    (github.context as { eventName?: string }).eventName = 'workflow_run';
+    mockOctokit([{ number: 77, state: 'open', head: { ref: 'feature-x', repo: { full_name: 'fork-owner/repo' } } }]);
+    writeArtifact();
+    mockGetInput.mockImplementation(baseInputs({
+      'post-comment': 'true',
+      'report-path': 'artifact.md',
+      'pr-number': '77',
+    }));
+
+    await run();
+
+    expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('exposes a write token'));
+    expect(mockSetFailed).not.toHaveBeenCalled();
+    expect(mockCreateComment).toHaveBeenCalled();
+  });
+
   it('rejects a pr-number that does not match the pull request GitHub resolves', async () => {
     workflowRunContext();
     mockOctokit([{ number: 77, state: 'open', head: { ref: 'feature-x', repo: { full_name: 'fork-owner/repo' } } }]);

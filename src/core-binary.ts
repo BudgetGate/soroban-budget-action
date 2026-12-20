@@ -63,6 +63,8 @@ export async function downloadCore(
       if (os.platform() !== 'win32') {
         await exec.exec('chmod', ['+x', cachedPath]);
       }
+      // A damaged cache entry that no longer starts is replaced like one that fails verification.
+      await smokeRun(cachedPath, asset);
       return cachedPath;
     } catch (e) {
       core.warning(`Cached soroban-budget-core failed verification and is being replaced: ${e}`);
@@ -85,6 +87,8 @@ export async function downloadCore(
     await verifyAttestation(binaryPath, options.githubToken);
   }
 
+  // Provenance is checked before the binary is executed at all, then it is smoke-run (#67).
+  await smokeRun(binaryPath, asset);
   core.info(`Downloaded soroban-budget-core v${version}.`);
   return binaryPath;
 }
@@ -109,4 +113,27 @@ export async function verifyAttestation(binaryPath: string, token?: string): Pro
     throw new Error(`Build provenance verification failed for ${binaryPath}: ${detail}`);
   }
   core.info(`Build provenance verified for ${binaryPath}.`);
+}
+
+// smokeRun runs the downloaded binary once with --help (#67). A binary the runner cannot execute
+// (too old a kernel, a missing system feature, a damaged tool-cache entry) then fails the step
+// here, naming the asset, instead of later as "core failed" with a failed-run comment for a
+// measurement that never ran. Its output is discarded: it is not part of the report.
+async function smokeRun(binaryPath: string, asset: string): Promise<void> {
+  const runner = `${os.platform()}/${os.arch()}`;
+  const advice = 'Build core and pass binary-path instead.';
+  let exitCode: number;
+  try {
+    exitCode = await exec.exec(binaryPath, ['--help'], {
+      ignoreReturnCode: true,
+      silent: true,
+      listeners: { stdout: () => undefined, stderr: () => undefined },
+    });
+  } catch (e) {
+    throw new Error(`The downloaded ${asset} could not be started on this ${runner} runner: ${e instanceof Error ? e.message : String(e)}. ${advice}`);
+  }
+  if (exitCode !== 0) {
+    throw new Error(`The downloaded ${asset} exited with code ${exitCode} when run with --help on this ${runner} runner, so it cannot measure here. ${advice}`);
+  }
+  core.info(`${asset} runs on this runner.`);
 }

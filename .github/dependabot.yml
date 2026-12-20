@@ -22,3 +22,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The dev container (#191): the docker entry proposes new digests for the image in
+  # .devcontainer/Dockerfile; the devcontainers entry covers any features devcontainer.json adds.
+  - package-ecosystem: docker
+    directory: /.devcontainer
+    schedule:
+      interval: weekly
+  - package-ecosystem: devcontainers
+    directory: /
+    schedule:
+      interval: weekly

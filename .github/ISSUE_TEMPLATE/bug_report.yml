@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a bug in soroban-budget-action
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Warning:** Never paste RPC URLs with API keys, `BUDGET_GATE_SECRET_KEY`, or tokens.
+        For security issues, use [private security reporting](https://github.com/BudgetGate/soroban-budget-action/security/advisories/new).
+  - type: input
+    id: action-version
+    attributes:
+      label: Action version
+      description: Tag or SHA used in `uses: BudgetGate/soroban-budget-action@...`
+      placeholder: "v0.2.4"
+    validations:
+      required: true
+  - type: input
+    id: core-version
+    attributes:
+      label: soroban-budget-core version
+      description: Value of `binary-version` (or "default")
+      placeholder: "0.2.8"
+    validations:
+      required: true
+  - type: dropdown
+    id: event
+    attributes:
+      label: Triggering GitHub event
+      options:
+        - pull_request
+        - push
+        - workflow_dispatch
+        - schedule
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Workflow YAML (with secrets removed)
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: run-url
+    attributes:
+      label: Link to the failing GitHub Actions run (if public)
+      placeholder: "https://github.com/org/repo/actions/runs/..."

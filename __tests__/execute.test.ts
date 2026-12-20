@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { parseExecute, run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment, fixtureSnapshot } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   describe('execute', () => {
@@ -20,7 +20,7 @@ describe('soroban-budget-action', () => {
 
       expect(mockExec).toHaveBeenCalledWith(
         './budget-core',
-        ['--baseline', 'base.json', '--fixture', 'fixture.json', '--output-json', 'new.json', '--commit-sha', 'headsha', '--execute'],
+        ['--baseline', 'base.json', '--fixture', 'fixture.json', '--output-json', fixtureSnapshot(), '--commit-sha', 'headsha', '--execute'],
         expect.any(Object)
       );
       expect(mockSetFailed).not.toHaveBeenCalled();

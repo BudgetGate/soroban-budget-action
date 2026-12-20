@@ -1,0 +1,29 @@
+name: The numbers look wrong
+description: Report unexpected CPU instruction, read/write byte or footprint entry measurements
+title: "[Measurement]: "
+labels: ["bug", "measurement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when the Action runs, but the reported resource numbers or regression verdict look wrong.
+        This helps determine whether the issue is in `soroban-budget-core` or in this Action.
+  - type: textarea
+    id: report
+    attributes:
+      label: BudgetGate report / PR comment output
+    validations:
+      required: true
+  - type: textarea
+    id: fixture
+    attributes:
+      label: Fixture JSON (or minimal reproduction)
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect vs. what happened?
+    validations:
+      required: true

@@ -291,19 +291,61 @@ for account in ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; do
   names+=("$account")
   ids+=("$(stellar keys address "$key-$account")")
 done
-stellar contract build
+OPTIMIZE="${OPTIMIZE:-false}"
+CARGO_PROFILE="${CARGO_PROFILE:-}"
+CARGO_FEATURES="${CARGO_FEATURES:-}"
 
-# ---------- wasm existence check (#160) ----------
+build_args=()
+if [ "$OPTIMIZE" = "true" ]; then
+  build_args+=(--optimize)
+fi
+if [ -n "$CARGO_PROFILE" ]; then
+  build_args+=(--profile "$CARGO_PROFILE")
+fi
+if [ -n "$CARGO_FEATURES" ]; then
+  build_args+=(--features "$CARGO_FEATURES")
+fi
+
+build_label="plain"
+if [ "$OPTIMIZE" = "true" ]; then
+  build_label="optimized"
+fi
+if [ -n "$CARGO_PROFILE" ]; then
+  build_label="${build_label}, profile=${CARGO_PROFILE}"
+fi
+if [ -n "$CARGO_FEATURES" ]; then
+  build_label="${build_label}, features=${CARGO_FEATURES}"
+fi
+echo "Building contracts (${build_label})..."
+stellar contract build "${build_args[@]}"
+
+# ---------- wasm existence check (#160) & optimized resolution (#163) ----------
+resolved_contracts=()
 for entry in "${CONTRACTS[@]}"; do
   read -r cname cwasm crest <<< "$entry"
   [ -n "$cname" ] || continue
-  if [ ! -f "$cwasm" ]; then
-    echo "build-fixture.sh: wasm file not found after build: $cwasm" >&2
+  deploy_wasm="$cwasm"
+  if [ "$OPTIMIZE" = "true" ]; then
+    opt_wasm="${cwasm%.wasm}.optimized.wasm"
+    if [ -f "$opt_wasm" ]; then
+      if [ -f "$cwasm" ]; then
+        plain_size="$(wc -c < "$cwasm" | tr -d ' ')"
+        plain_sha="$(sha256sum "$cwasm" | awk '{print $1}')"
+        echo "Plain wasm: $cwasm ($plain_size bytes, sha256=$plain_sha)"
+      fi
+      deploy_wasm="$opt_wasm"
+    fi
+  fi
+  if [ ! -f "$deploy_wasm" ]; then
+    echo "build-fixture.sh: wasm file not found after build: $deploy_wasm" >&2
     echo "Available wasm files:" >&2
     find . -type f -name '*.wasm' 2>/dev/null | sed 's/^/  /' >&2
     exit 1
   fi
+  echo "Deploying $cname from: $deploy_wasm"
+  resolved_contracts+=("$cname $deploy_wasm${crest:+ $crest}")
 done
+CONTRACTS=("${resolved_contracts[@]}")
 
 # ---------- wasm size + sha256 report (#162) ----------
 wasm_info_file="budget/wasm-info.json"
@@ -314,7 +356,7 @@ for entry in "${CONTRACTS[@]}"; do
   [ -n "$cname" ] || continue
   size="$(wc -c < "$cwasm" | tr -d ' ')"
   sha="$(sha256sum "$cwasm" | awk '{print $1}')"
-  info_entries+=("$(jq -cn --arg name "$cname" --arg wasm "$cwasm" --argjson size "$size" --arg sha "$sha" '{name:$name,wasm:$wasm,size:$size,sha256:$sha}')")
+  info_entries+=("$(jq -cn --arg name "$cname" --arg wasm "$cwasm" --arg build "$build_label" --argjson size "$size" --arg sha "$sha" '{name:$name,wasm:$wasm,build:$build,size:$size,sha256:$sha}')")
 done
 ( IFS=,; printf '[%s]\n' "${info_entries[*]}" ) > "$wasm_info_file"
 

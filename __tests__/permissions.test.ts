@@ -4,7 +4,7 @@ import * as github from '@actions/github';
 import * as path from 'path';
 import { forkPullRequest, permissionMessage, permissionsBlock, PERMISSIONS } from '../src/permissions';
 import { run } from '../src/run';
-import { mockCreateComment, mockExec, mockGetInput, mockSetFailed, mockSummary } from './helpers/mocks';
+import { mockCreateComment, mockExec, mockGetInput, mockSetFailed, mockSummary, snapshotOf } from './helpers/mocks';
 
 // A missing permission is explained, never fails the step, and a fork is known in advance (#123).
 describe('token permissions', () => {
@@ -72,12 +72,16 @@ describe('token permissions', () => {
     const base = (github.getOctokit as jest.Mock)();
     (github.getOctokit as jest.Mock).mockReturnValue({ ...base, rest: { ...base.rest, git: { createTree }, repos: { getBranch } } });
     mockGetInput.mockImplementation(inputs({ 'history-branch': 'budget-history' }));
-    mockExec.mockResolvedValue(0);
-    fs.writeFileSync('new.json', JSON.stringify({ schema_version: '1.0', functions: [] }));
+    // Core writes the snapshot it is given; it needs a function to be saved at all (#199).
+    mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+      fs.writeFileSync(snapshotOf(args), JSON.stringify({ schema_version: '1.0', functions: [{ name: 'f' }] }));
+      return 0;
+    });
 
     await run();
 
-    const message = warnings().find((w) => w.includes('history.json on budget-history'));
+    // The write's warning, not the baseline lookup's (which also reads the history branch).
+    const message = warnings().find((w) => w.includes('add the snapshot to history.json on budget-history'));
     expect(message).toContain('`contents: write`');
     expect(message).toContain('permissions:\n  contents: write\n  pull-requests: write');
     expect(mockSetFailed).not.toHaveBeenCalled();

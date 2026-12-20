@@ -5,12 +5,31 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 ## [Unreleased]
 
 ### Added
+- Inputs are checked before anything is downloaded or run: a `binary-version` that is not a release version (for example `v0.2.3`), a missing `fixture-path`, or a missing `new-path` / `new.json` fails the step with a message naming the input; `rpc-url` without `fixture-path`, and a `baseline-path` that is not a file, warn. The log says when `binary-path` wins over `binary-version` (#68).
+- A binary downloaded with `binary-version` is run once with `--help` before it measures anything; one the runner cannot execute fails the step, naming the asset and pointing at `binary-path`, instead of failing later as a core error with a failed-run comment (#67).
+- The measured snapshot is checked against core's `SCHEMA.md` before it is saved as the baseline or added to the history: an unsupported `schema_version`, no functions, a missing or repeated name, or a metric that is not a number skips the save with a warning, and the run's result does not change. Fewer than half of the baseline's functions is saved with a warning naming both numbers. A restored cached baseline gets the same check, and a damaged `history.json` is never overwritten (#199).
+- Threshold inputs `max-delta-pct`, `cap-warning-pct`, `fail-on-cap-warning` and `max-cpu-increase`, `max-read-bytes-increase`, `max-write-bytes-increase`, `max-read-entries-increase`, `max-write-entries-increase`, passed to core as the flags of the same name in both modes. Empty passes nothing, so core's defaults apply; the PR comment lists the thresholds that were set (#62).
+- Outputs `result` (`pass`, `regression`, `skipped` or `error`, set on every run including invalid inputs), `functions_measured`, `baseline_found` and `regression_accepted`. `regression_detected` is unchanged. Output names and values are now documented as stable, with the rule for changing them, and `examples/use-result.yml` reads `result` in a second job (#110).
+- Input `collapse-report` (`auto`, `always`, `never`; default `auto`): a passing report with more than 30 table lines is folded in `<details>` in the PR comment, with the status, the number of compared functions and every note above the fold. A failing report stays open, and the job summary is never folded (#115).
+- Input `annotations` (default `true`): one error annotation per run, on the committed fixture file for a regression, or without a file for a failed run, and never with core's stderr (#114).
+- When the cache has no baseline and `history-branch` is set, a pull request compares against the base commit's snapshot in `history.json` on that branch, else its newest snapshot, and the comment says which. A missing or unreadable history, or a snapshot without `schema_version` and `functions`, falls through to the empty baseline with a warning (#61).
 - A missing token permission is explained: a 403 names the permission and gives the complete `permissions:` block for the features that are on, a token given through `github-token` and the read-only setting get their own message, and a pull request from a fork skips the comment, label and check run instead of failing to write them. The README lists every feature's permission (#123).
 - Inputs `comment-header` and `comment-footer` (or `-file`, read from the base commit on a pull request): your own Markdown around the report, with placeholders and sections for passing, failing and failed runs. The report keeps priority over the length limit, and names from a fixture can no longer mention anybody (#120).
 - Output `report-path`: a UTF-8 Markdown file with the same report as the job summary, or the failed-run note when core could not compare, in the runner's temporary folder with one name per step. Input `report-dir` chooses another folder outside the checkout (#111).
 - Input `fail-on-regression` (default `true`): `false` reports a regression as a warning, with a note in the comment, and passes the step; `regression_detected` is still `true`, and a run that cannot compare still fails (#108).
 
+### CI
+- `build-and-test` checks that the CommonJS bundle can load every runtime dependency (`.github/scripts/check_commonjs.mjs`): installed metadata with no CommonJS entry, a `dist/index.js` that cannot be required, or an ncc "Cannot find module" stub in any `dist/` file fails it (#73).
+
+### Fixed
+- `regression_detected` is `false` on every run that fails before core reports, and stays `true` when something fails after core found a regression (#69).
+- Events without a base commit (schedule, manual runs, releases, the first push of a branch or tag) compare against the measured commit's own baseline instead of any commit's (#66).
+- Core's stdout and stderr are decoded with a `StringDecoder` per stream, so an emoji split across two output chunks no longer turns into U+FFFD in the comment or failure message (#63).
+- A report longer than GitHub's 65,536-character comment limit is cut at a row boundary, with a note linking the run whose job summary has the full report, so the comment is still posted and updated in place (#64).
+
 ### Changed
+- `history.json` is written compactly, one snapshot per line, instead of indented: about 39% smaller (775 KB instead of 1.25 MB for 200 snapshots of 20 functions), under the Contents API's 1 MB limit. Existing files are converted on the next write; readers need no change. `scripts/history-stats.mjs` prints a history's size, snapshot count and largest functions (#193).
+- Each measurement has its own baseline cache entries (`budgetgate-baseline-<scope>-<sha>`, the scope named from `fixture-path`, else `new-path`), and a fixture run writes its snapshot to `.budgetgate/snapshot-<scope>.json`, so two Budget Gate steps in one workflow no longer overwrite each other's snapshot or baseline. Entries saved before this change are not used; the first pull request after upgrading may report no baseline, until the next default-branch push (#65).
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 
 ## [v0.2.4] - 2026-12-16
