@@ -17,6 +17,7 @@ export const mockExec = exec.exec as jest.Mock;
 
 export const mockDownloadTool = tc.downloadTool as jest.Mock;
 export const mockCacheFile = tc.cacheFile as jest.Mock;
+export const mockFind = tc.find as jest.Mock;
 
 export const mockRestoreCache = cache.restoreCache as jest.Mock;
 export const mockSaveCache = cache.saveCache as jest.Mock;
