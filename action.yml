@@ -39,6 +39,22 @@ inputs:
     description: 'true (default) fails the step on a regression; false reports it as a warning and passes, while the comment, summary and regression_detected still say so. A run that cannot compare always fails. Only true or false'
     required: false
     default: 'true'
+  stale-fixture-note:
+    description: 'On a pull request that changes Rust files while a committed fixture-path is unchanged, add a note that the new code was probably not measured. false turns it off. The result never changes'
+    required: false
+    default: 'true'
+  benchmark-path:
+    description: 'Write the measurements to this file as a JSON list of {name, unit, value}, smaller is better (the customSmallerIsBetter format of github-action-benchmark). Values core did not report are left out. Off when empty'
+    required: false
+  part-name:
+    description: 'Name of this job in a combined report: instead of commenting, write a part file (output part-path) for a later job with combine-parts. Letters, digits, ".", "_" and "-"'
+    required: false
+  combine-parts:
+    description: 'Folder with the part files of several jobs (downloaded artifacts). The step runs no core and writes one comment and one summary; it fails when a part regressed, failed or is missing'
+    required: false
+  expected-parts:
+    description: 'With combine-parts: comma-separated part names that must be there; one without a file is shown as missing'
+    required: false
   report-dir:
     description: 'Folder for the report file given in the report-path output. Default: the runner temporary folder. Must be outside the checkout'
     required: false
@@ -179,6 +195,10 @@ outputs:
     description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
   report-path:
     description: 'Path of a UTF-8 Markdown file with the same report as the job summary (the failed-run note when core could not compare). Empty when no report was made'
+  part-path:
+    description: 'With part-name: the part file to upload as an artifact for the combining job'
+  benchmark-path:
+    description: 'Absolute path of the file benchmark-path wrote; empty when the input is off or core could not compare'
 
 runs:
   using: 'node24'

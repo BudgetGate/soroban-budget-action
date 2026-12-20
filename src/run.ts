@@ -15,6 +15,9 @@ import { checkSnapshotFile, countFunctions, FEWER_FUNCTIONS_SHARE } from './snap
 import { reportDir, writeReportFile as writeReportOutput } from './report-file';
 import { loadText, noMentions, renderText, RunResult, withText } from './comment-text';
 import { Feature, forkPullRequest, requiredPermissions, warnPermission } from './permissions';
+import { staleFixtureNote } from './stale-fixture';
+import { writeBenchmark } from './benchmark';
+import { parsePartName, runCombine, writePart } from './combine';
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -368,6 +371,8 @@ export async function checkUnsafeEvent(execute: boolean, allowUnsafeEvent: boole
 }
 
 export async function run(): Promise<void> {
+  // Set once part-name is read, so a run that stops later still leaves a failed part (#212).
+  let partName = '';
   // Default to false so any early failure leaves regression_detected defined.
   core.setOutput('regression_detected', 'false');
   const rawAnnotations = core.getInput('annotations');
@@ -400,6 +405,13 @@ export async function run(): Promise<void> {
 
   try {
     const token = core.getInput('github-token');
+    // The combining job of several parts runs no core: it only writes the one comment and summary.
+    const combineDir = core.getInput('combine-parts').trim();
+    if (combineDir) {
+      await runCombine(token, combineDir, core.getInput('expected-parts'));
+      return;
+    }
+    partName = parsePartName(core.getInput('part-name'));
     const baselinePath = core.getInput('baseline-path') || 'baseline.json';
     const newPath = core.getInput('new-path');
     const fixturePath = core.getInput('fixture-path');
@@ -436,6 +448,8 @@ export async function run(): Promise<void> {
     }
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const benchmarkPath = core.getInput('benchmark-path').trim();
+    const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
     const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
     const reportFolder = reportDir(core.getInput('report-dir'));
     // Read before the working directory changes, as paths are from the checkout.
@@ -568,7 +582,7 @@ export async function run(): Promise<void> {
 
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
-    if (github.context.payload.pull_request && commentMode === 'always' && !fork) {
+    if (github.context.payload.pull_request && commentMode === 'always' && !fork && !partName) {
       await markCommentInProgress(token, { commitSha: github.context.sha, coreVersion }, commentId, language);
     }
 
@@ -644,6 +658,11 @@ export async function run(): Promise<void> {
       await writeSummary(failedReport);
       writeReportFile(reportPath, failedReport);
       writeReportOutput(reportFolder, failedReport);
+      // A part of a combined report: the combining job writes the comment (#212).
+      if (partName) {
+        writePart(partName, 'failed', failedReport);
+        return;
+      }
       if (!fork) {
         try {
           await upsertReportComment(token, boundCommentBody(failedReport, ''), commentId);
@@ -658,6 +677,10 @@ export async function run(): Promise<void> {
     }
 
     const hasRegression = exitCode === 1;
+    // Core wrote the snapshot when it exited 0 or 1; it is read, never changed.
+    if (benchmarkPath) {
+      writeBenchmark(snapshotPath, benchmarkPath);
+    }
     // Set regression_detected immediately after core exits so a later throw cannot leave it as 'false'.
     core.setOutput('regression_detected', hasRegression.toString());
     const measured = countFunctions(snapshotPath);
@@ -722,7 +745,8 @@ export async function run(): Promise<void> {
     const warnOnlyNote = hasRegression && !acceptedOverride && !failOnRegression
       ? `> **This ${execute ? 'failed check' : 'regression'} does not block the merge:** \`fail-on-regression\` is \`false\` in this workflow, so the step passes with a warning.`
       : '';
-    const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', warnOnlyNote].filter(Boolean);
+    const staleNote = staleFixtureCheck ? await staleFixtureNote(token, fixturePath) : '';
+    const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', staleNote, warnOnlyNote].filter(Boolean);
     const note = notes.length ? `${notes.join('\n\n')}\n\n` : '';
     // PR history (#119): read the previous comment's hidden data and append this run.
     let historySection = '';
@@ -796,6 +820,10 @@ export async function run(): Promise<void> {
       await writeSummary(report);
       writeReportFile(reportPath, report);
       writeReportOutput(reportFolder, report);
+      // A part of a combined report: the combining job writes the comment.
+      if (partName) {
+        writePart(partName, hasRegression && !acceptedOverride ? 'regression' : 'pass', report);
+      }
 
     // Optional Checks API report (#133).
     if (checkName && token && !fork) {
@@ -827,7 +855,7 @@ export async function run(): Promise<void> {
       // not fail the check: the result is decided by core's exit code below.
       // GitHub's comment limit applies to the comment only; the job summary keeps the full report (#64).
       const commentBody = boundCommentBody(commentReport, commentOutput, details);
-      let shouldComment = !fork && commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+      let shouldComment = !fork && !partName && commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
         shouldComment = await reportChanged(token, commentBody, commentId);
       }
@@ -939,6 +967,9 @@ export async function run(): Promise<void> {
     core.setOutput('result', 'error');
     // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
     const msg = error instanceof Error ? error.message : String(error);
+    if (partName) {
+      writePart(partName, 'failed', `The run stopped before core reported: ${msg}`);
+    }
     await failRun(msg, msg, 'BudgetGate failed');
   }
 }

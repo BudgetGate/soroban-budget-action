@@ -75,6 +75,10 @@ The `core-canary.yml` workflow builds `soroban-budget-core` from `main` every Mo
 
 If only `main` is affected, users of the release are not: fix it before the next release.
 
+## Version pins
+
+The README, `action.yml` and `examples/` pin a core release (`binary-version`) and an Action release (`@vX.Y.Z`). The `pin-check.yml` workflow runs `bash .github/scripts/pin_check.sh` every Wednesday and on pull requests that change those files. It fails with one line per stale pin, naming the file and line. Core pins are compared with core's latest release. Action pins are compared with the newest `vX.Y.Z` tag of this repository, so they only have to move after the maintainer has pushed the tag. When preparing release notes, run the script and move every pin it names in the same PR. An "API error" line means GitHub's API could not be read, not that a pin is stale: re-run the workflow.
+
 ## Malware scan
 
 Every PR is scanned with ClamAV, dependencies included. `python3 .github/scripts/check_files.py` also rejects what a virus scanner can miss:

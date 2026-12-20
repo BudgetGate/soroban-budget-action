@@ -17,6 +17,10 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 - Inputs `comment-header` and `comment-footer` (or `-file`, read from the base commit on a pull request): your own Markdown around the report, with placeholders and sections for passing, failing and failed runs. The report keeps priority over the length limit, and names from a fixture can no longer mention anybody (#120).
 - Output `report-path`: a UTF-8 Markdown file with the same report as the job summary, or the failed-run note when core could not compare, in the runner's temporary folder with one name per step. Input `report-dir` chooses another folder outside the checkout (#111).
 - Input `fail-on-regression` (default `true`): `false` reports a regression as a warning, with a note in the comment, and passes the step; `regression_detected` is still `true`, and a run that cannot compare still fails (#108).
+- Inputs `part-name`, `combine-parts` and `expected-parts`: parallel jobs write parts, and one job combines them into one comment and summary with the worst result, parts ordered by name, passing parts folded, missing parts shown, and the size limit respected (#212).
+- Input and output `benchmark-path`: the measurements as a `{ name, unit, value }` list for benchmark tracking tools such as github-action-benchmark, leaving out values core did not report, with an example workflow (#214).
+- A note in the report when a pull request changes Rust files but a committed fixture is unchanged, so it still calls an old deployment; input `stale-fixture-note` turns it off (#213).
+- Workflow `pin-check.yml`: fails weekly, and on pull requests that change a pin, when a documented core or Action version pin is behind the latest release (#80).
 
 ### CI
 - `build-and-test` checks that the CommonJS bundle can load every runtime dependency (`.github/scripts/check_commonjs.mjs`): installed metadata with no CommonJS entry, a `dist/index.js` that cannot be required, or an ncc "Cannot find module" stub in any `dist/` file fails it (#73).

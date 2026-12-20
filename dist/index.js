@@ -49131,6 +49131,314 @@ async function resolveReleaseBaseline(token, selector) {
 
 /***/ },
 
+/***/ 46800
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.BENCHMARK_METRICS = void 0;
+exports.benchmarkEntries = benchmarkEntries;
+exports.writeBenchmark = writeBenchmark;
+const core = __importStar(__nccwpck_require__(37484));
+const fs = __importStar(__nccwpck_require__(79896));
+const path = __importStar(__nccwpck_require__(16928));
+// Core's measurements in the format general benchmark tools read (#214): a JSON list of
+// { name, unit, value } where a smaller value is better. github-action-benchmark calls this format
+// customSmallerIsBetter. The snapshot itself does not change.
+// The metrics of a core snapshot (schema 1.0 and 2.0), in the order they are written.
+// pct_of_network_cap is left out: it is derived from these and the network's limits.
+exports.BENCHMARK_METRICS = [
+    { key: 'cpu_instructions', label: 'CPU instructions', unit: 'instructions' },
+    { key: 'memory_bytes', label: 'memory', unit: 'bytes' },
+    { key: 'read_bytes', label: 'read bytes', unit: 'bytes' },
+    { key: 'write_bytes', label: 'write bytes', unit: 'bytes' },
+    { key: 'read_entries', label: 'read entries', unit: 'entries' },
+    { key: 'write_entries', label: 'write entries', unit: 'entries' },
+];
+// benchmarkEntries returns one entry for each function and metric that core reported. A value core
+// did not report (missing or null) is left out, never written as zero.
+function benchmarkEntries(snapshot) {
+    const functions = typeof snapshot === 'object' && snapshot !== null ? snapshot.functions : undefined;
+    if (!Array.isArray(functions)) {
+        throw new Error('the snapshot has no "functions" list');
+    }
+    const entries = [];
+    for (const fn of functions) {
+        if (typeof fn !== 'object' || fn === null)
+            continue;
+        const record = fn;
+        if (typeof record.name !== 'string' || !record.name)
+            continue;
+        for (const metric of exports.BENCHMARK_METRICS) {
+            const value = record[metric.key];
+            if (typeof value === 'number' && Number.isFinite(value)) {
+                entries.push({ name: `${record.name} - ${metric.label}`, unit: metric.unit, value });
+            }
+        }
+    }
+    return entries;
+}
+// writeBenchmark reads the snapshot core wrote and writes the benchmark file, then sets the
+// benchmark-path output. A snapshot that cannot be read is a warning and leaves the output empty.
+function writeBenchmark(snapshotPath, outputPath) {
+    try {
+        const entries = benchmarkEntries(JSON.parse(fs.readFileSync(snapshotPath, 'utf8')));
+        const file = path.resolve(outputPath);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${JSON.stringify(entries, null, 2)}\n`);
+        core.info(`Wrote ${entries.length} benchmark entries to ${file}.`);
+        core.setOutput('benchmark-path', file);
+    }
+    catch (e) {
+        core.setOutput('benchmark-path', '');
+        core.warning(`Could not write the benchmark file ${outputPath}: ${e instanceof Error ? e.message : e}`);
+    }
+}
+
+
+/***/ },
+
+/***/ 36270
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.SUMMARY_LIMIT = exports.COMMENT_LIMIT = void 0;
+exports.parsePartName = parsePartName;
+exports.partBody = partBody;
+exports.writePart = writePart;
+exports.readParts = readParts;
+exports.overallResult = overallResult;
+exports.combinedReport = combinedReport;
+exports.runCombine = runCombine;
+const core = __importStar(__nccwpck_require__(37484));
+const fs = __importStar(__nccwpck_require__(79896));
+const os = __importStar(__nccwpck_require__(70857));
+const path = __importStar(__nccwpck_require__(16928));
+const comment_1 = __nccwpck_require__(62246);
+const PART_VERSION = 1;
+// GitHub refuses an issue comment longer than this; a job summary may be up to 1 MiB.
+exports.COMMENT_LIMIT = 65536;
+exports.SUMMARY_LIMIT = 1024 * 1024;
+// Worst first: a part that could not compare, or did not report, tells less than a regression.
+const RANK = { failed: 3, missing: 3, regression: 2, pass: 1 };
+const LABEL = { pass: '✅ passed', regression: '❌ regression', failed: '⚠️ run failed', missing: '⚠️ missing' };
+function parsePartName(value) {
+    const name = value.trim();
+    if (name && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(name)) {
+        throw new Error(`part-name must be letters, digits, '.', '_' or '-' (at most 100), not ${JSON.stringify(value)}`);
+    }
+    return name;
+}
+// partBody strips what the combined comment adds once: the marker and the generated line.
+function partBody(report) {
+    return report.replace(comment_1.COMMENT_MARKER, '').replace(/\n*\*Generated by BudgetGate\*[^\n]*\s*$/, '').trim();
+}
+// writePart writes this job's part file to the runner's temporary folder and sets part-path.
+function writePart(name, result, report) {
+    try {
+        const dir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'budgetgate-parts');
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `${name}.json`);
+        fs.writeFileSync(file, `${JSON.stringify({ budgetgate_part: PART_VERSION, name, result, report: partBody(report) })}\n`);
+        core.setOutput('part-path', file);
+        core.info(`Wrote report part ${name} (${result}) to ${file}; upload it for the combining job.`);
+    }
+    catch (e) {
+        core.setOutput('part-path', '');
+        core.warning(`Could not write the report part ${name}: ${e}`);
+    }
+}
+function jsonFiles(dir) {
+    return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory())
+            return jsonFiles(full);
+        return entry.isFile() && entry.name.endsWith('.json') ? [full] : [];
+    });
+}
+// readParts reads every part file below dir. The result is taken from the recorded field, never
+// from the report text; a file that is not a valid part is reported as a failed part.
+function readParts(dir) {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+        throw new Error(`combine-parts ${dir} is not a folder; download the part artifacts to it first.`);
+    }
+    const parts = new Map();
+    for (const file of jsonFiles(dir)) {
+        let data;
+        try {
+            data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        }
+        catch {
+            continue; // Not JSON: not a part (an artifact may hold other files).
+        }
+        const o = (typeof data === 'object' && data !== null ? data : {});
+        if (o.budgetgate_part === undefined)
+            continue;
+        const name = typeof o.name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(o.name) ? o.name : path.basename(file, '.json');
+        const valid = o.budgetgate_part === PART_VERSION && (o.result === 'pass' || o.result === 'regression' || o.result === 'failed') && typeof o.report === 'string';
+        const part = valid
+            ? { name, result: o.result, report: o.report }
+            : { name, result: 'failed', report: `The part file \`${path.basename(file)}\` could not be read, so its result is unknown.` };
+        if (parts.has(name)) {
+            core.warning(`Two report parts are named ${name}; the worse result is kept.`);
+            if (RANK[parts.get(name).result] >= RANK[part.result])
+                continue;
+        }
+        parts.set(name, part);
+    }
+    return [...parts.values()];
+}
+function overallResult(parts) {
+    return parts.reduce((worst, p) => (RANK[p.result] > RANK[worst] ? p.result : worst), 'pass');
+}
+function section(part, body) {
+    const heading = `**${part.name}**: ${LABEL[part.result]}`;
+    if (part.result === 'missing') {
+        return `${heading}. No report arrived from this job, so its result is unknown.`;
+    }
+    if (body === undefined) {
+        return `${heading}. The report was left out to fit the size limit; it is in that job's summary.`;
+    }
+    return part.result === 'pass'
+        ? `<details><summary>${heading}</summary>\n\n${body}\n\n</details>`
+        : `${heading}\n\n${body}`;
+}
+// combinedReport builds the comment. Parts are ordered by name; passing parts are folded and the
+// others open. When the text is too long, passing parts lose their report first, then the other
+// reports are cut to an equal share, each ending with a note; headings and results always stay.
+function combinedReport(parts, details, limit) {
+    const sorted = [...parts].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const overall = overallResult(sorted);
+    const counts = ['pass', 'regression', 'failed', 'missing']
+        .map((r) => [r, sorted.filter((p) => p.result === r).length])
+        .filter(([, n]) => n > 0)
+        .map(([r, n]) => `${n} ${LABEL[r].replace(/^\S+ /, '')}`)
+        .join(', ');
+    const head = `${comment_1.COMMENT_MARKER}\n### 📊 Soroban Resource Budget Report\n\n**Overall: ${LABEL[overall]}** — ${sorted.length} part${sorted.length === 1 ? '' : 's'}: ${counts}.\n\n`;
+    const foot = `\n\n${(0, comment_1.commentFooter)(details)}`;
+    const build = (bodies) => head + sorted.map((p, i) => section(p, bodies[i])).join('\n\n') + foot;
+    let bodies = sorted.map((p) => p.report);
+    if (build(bodies).length <= limit)
+        return build(bodies);
+    bodies = sorted.map((p) => (p.result === 'pass' ? undefined : p.report));
+    if (build(bodies).length <= limit)
+        return build(bodies);
+    const open = sorted.filter((p) => p.result !== 'pass' && p.result !== 'missing').length;
+    const fixed = build(sorted.map((p) => (p.result === 'pass' ? undefined : ''))).length;
+    const note = '\n\n… shortened to fit the size limit; the full report is in that job\'s summary.';
+    const share = Math.max(0, Math.floor((limit - fixed) / Math.max(1, open)) - note.length);
+    bodies = sorted.map((p) => (p.result === 'pass' ? undefined : p.report.length > share ? p.report.slice(0, share) + note : p.report));
+    return build(bodies).slice(0, limit);
+}
+// runCombine is the combining job: no core run, one comment and one summary.
+async function runCombine(token, dir, expectedInput) {
+    const parts = readParts(dir);
+    const expected = expectedInput.split(',').map((s) => s.trim()).filter(Boolean);
+    for (const name of expected) {
+        if (!parts.some((p) => p.name === name)) {
+            parts.push({ name, result: 'missing', report: '' });
+        }
+    }
+    if (parts.length === 0) {
+        throw new Error(`combine-parts ${dir} has no report parts. Set part-name in the measuring jobs and download their artifacts to this folder.`);
+    }
+    const details = {};
+    const overall = overallResult(parts);
+    core.info(`Combining ${parts.length} report parts: ${overall}.`);
+    try {
+        await core.summary.addRaw(combinedReport(parts, details, exports.SUMMARY_LIMIT)).write();
+    }
+    catch (e) {
+        core.warning(`Could not write the job summary: ${e}`);
+    }
+    try {
+        await (0, comment_1.upsertReportComment)(token, combinedReport(parts, details, exports.COMMENT_LIMIT));
+    }
+    catch (e) {
+        core.warning(`Could not post the combined report as a PR comment; it is in the job summary. ${e}`);
+    }
+    core.setOutput('regression_detected', String(parts.some((p) => p.result === 'regression')));
+    if (overall === 'regression') {
+        core.setFailed('Resource cost regression detected in at least one part. Check the PR comment for details.');
+    }
+    else if (overall !== 'pass') {
+        const bad = parts.filter((p) => p.result === 'failed' || p.result === 'missing').map((p) => `${p.name} (${p.result})`).sort();
+        core.setFailed(`Not every part could be compared: ${bad.join(', ')}.`);
+    }
+}
+
+
+/***/ },
+
 /***/ 10332
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -50730,6 +51038,9 @@ const snapshot_1 = __nccwpck_require__(93911);
 const report_file_1 = __nccwpck_require__(63336);
 const comment_text_1 = __nccwpck_require__(10332);
 const permissions_1 = __nccwpck_require__(10331);
+const stale_fixture_1 = __nccwpck_require__(50018);
+const benchmark_1 = __nccwpck_require__(46800);
+const combine_1 = __nccwpck_require__(36270);
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
@@ -51055,6 +51366,8 @@ async function checkUnsafeEvent(execute, allowUnsafeEvent) {
     }
 }
 async function run() {
+    // Set once part-name is read, so a run that stops later still leaves a failed part (#212).
+    let partName = '';
     // Default to false so any early failure leaves regression_detected defined.
     core.setOutput('regression_detected', 'false');
     const rawAnnotations = core.getInput('annotations');
@@ -51086,6 +51399,13 @@ async function run() {
     };
     try {
         const token = core.getInput('github-token');
+        // The combining job of several parts runs no core: it only writes the one comment and summary.
+        const combineDir = core.getInput('combine-parts').trim();
+        if (combineDir) {
+            await (0, combine_1.runCombine)(token, combineDir, core.getInput('expected-parts'));
+            return;
+        }
+        partName = (0, combine_1.parsePartName)(core.getInput('part-name'));
         const baselinePath = core.getInput('baseline-path') || 'baseline.json';
         const newPath = core.getInput('new-path');
         const fixturePath = core.getInput('fixture-path');
@@ -51122,6 +51442,8 @@ async function run() {
         }
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const benchmarkPath = core.getInput('benchmark-path').trim();
+        const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
         const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
         const reportFolder = (0, report_file_1.reportDir)(core.getInput('report-dir'));
         // Read before the working directory changes, as paths are from the checkout.
@@ -51257,7 +51579,7 @@ async function run() {
         }
         // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
         // the note could stay on a comment this run leaves alone.
-        if (github.context.payload.pull_request && commentMode === 'always' && !fork) {
+        if (github.context.payload.pull_request && commentMode === 'always' && !fork && !partName) {
             await (0, comment_1.markCommentInProgress)(token, { commitSha: github.context.sha, coreVersion }, commentId, language);
         }
         const scope = (0, baseline_1.measurementScope)(fixturePath, newPath);
@@ -51327,6 +51649,11 @@ async function run() {
             await writeSummary(failedReport);
             writeReportFile(reportPath, failedReport);
             (0, report_file_1.writeReportFile)(reportFolder, failedReport);
+            // A part of a combined report: the combining job writes the comment (#212).
+            if (partName) {
+                (0, combine_1.writePart)(partName, 'failed', failedReport);
+                return;
+            }
             if (!fork) {
                 try {
                     await (0, comment_1.upsertReportComment)(token, (0, comment_1.boundCommentBody)(failedReport, ''), commentId);
@@ -51341,6 +51668,10 @@ async function run() {
             core.info(errorOutput.trim());
         }
         const hasRegression = exitCode === 1;
+        // Core wrote the snapshot when it exited 0 or 1; it is read, never changed.
+        if (benchmarkPath) {
+            (0, benchmark_1.writeBenchmark)(snapshotPath, benchmarkPath);
+        }
         // Set regression_detected immediately after core exits so a later throw cannot leave it as 'false'.
         core.setOutput('regression_detected', hasRegression.toString());
         const measured = (0, snapshot_1.countFunctions)(snapshotPath);
@@ -51408,7 +51739,8 @@ async function run() {
         const warnOnlyNote = hasRegression && !acceptedOverride && !failOnRegression
             ? `> **This ${execute ? 'failed check' : 'regression'} does not block the merge:** \`fail-on-regression\` is \`false\` in this workflow, so the step passes with a warning.`
             : '';
-        const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', warnOnlyNote].filter(Boolean);
+        const staleNote = staleFixtureCheck ? await (0, stale_fixture_1.staleFixtureNote)(token, fixturePath) : '';
+        const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', staleNote, warnOnlyNote].filter(Boolean);
         const note = notes.length ? `${notes.join('\n\n')}\n\n` : '';
         // PR history (#119): read the previous comment's hidden data and append this run.
         let historySection = '';
@@ -51487,6 +51819,10 @@ async function run() {
         await writeSummary(report);
         writeReportFile(reportPath, report);
         (0, report_file_1.writeReportFile)(reportFolder, report);
+        // A part of a combined report: the combining job writes the comment.
+        if (partName) {
+            (0, combine_1.writePart)(partName, hasRegression && !acceptedOverride ? 'regression' : 'pass', report);
+        }
         // Optional Checks API report (#133).
         if (checkName && token && !fork) {
             const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
@@ -51517,7 +51853,7 @@ async function run() {
             // not fail the check: the result is decided by core's exit code below.
             // GitHub's comment limit applies to the comment only; the job summary keeps the full report (#64).
             const commentBody = (0, comment_1.boundCommentBody)(commentReport, commentOutput, details);
-            let shouldComment = !fork && commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+            let shouldComment = !fork && !partName && commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
             if (shouldComment && commentMode === 'on-change') {
                 shouldComment = await (0, comment_1.reportChanged)(token, commentBody, commentId);
             }
@@ -51637,6 +51973,9 @@ async function run() {
         core.setOutput('result', 'error');
         // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
         const msg = error instanceof Error ? error.message : String(error);
+        if (partName) {
+            (0, combine_1.writePart)(partName, 'failed', `The run stopped before core reported: ${msg}`);
+        }
         await failRun(msg, msg, 'BudgetGate failed');
     }
 }
@@ -51767,6 +52106,84 @@ function countFunctions(file) {
 }
 // A snapshot with fewer than this share of the baseline's functions is still saved, with a warning.
 exports.FEWER_FUNCTIONS_SHARE = 0.5;
+
+
+/***/ },
+
+/***/ 50018
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MEASURE_EACH_COMMIT_URL = void 0;
+exports.staleFixtureNote = staleFixtureNote;
+const core = __importStar(__nccwpck_require__(37484));
+const github = __importStar(__nccwpck_require__(93228));
+const committed_files_1 = __nccwpck_require__(39679);
+// A committed fixture calls contracts at fixed addresses, deployed from older code. When a pull
+// request changes Rust files but not the fixture, the report would show no change for code that was
+// never measured (#213). This only adds a note; the result is still decided by core's exit code.
+exports.MEASURE_EACH_COMMIT_URL = 'https://github.com/BudgetGate/soroban-budget-action#measure-each-commits-contract-code';
+// staleFixtureNote returns the note, or '' when it does not apply: not a pull request, no
+// fixture-path, a fixture that git does not track (written during the job), no Rust file changed,
+// or the fixture changed too. A failure to list the changed files is logged and gives no note.
+async function staleFixtureNote(token, fixturePath) {
+    const pr = github.context.payload.pull_request;
+    if (!pr || !fixturePath || !token)
+        return '';
+    const tracked = await (0, committed_files_1.trackedPath)(fixturePath);
+    if (!tracked)
+        return '';
+    let files;
+    try {
+        const octokit = github.getOctokit(token);
+        files = (await octokit.paginate(octokit.rest.pulls.listFiles, { ...github.context.repo, pull_number: pr.number, per_page: 100 }));
+    }
+    catch (e) {
+        core.info(`Could not list the files this pull request changes, so the check for a stale fixture is skipped: ${e}`);
+        return '';
+    }
+    const names = files.flatMap((f) => [f.filename, f.previous_filename].filter((n) => Boolean(n)));
+    const rust = names.filter((n) => n.endsWith('.rs'));
+    if (rust.length === 0 || names.includes(tracked))
+        return '';
+    core.info(`This pull request changes ${rust.length} Rust file(s) but not the committed fixture ${tracked}.`);
+    return `> **The new code was probably not measured:** this pull request changes Rust files, but the fixture \`${tracked}\` is committed and unchanged. It still calls the contracts it names, which were deployed from earlier code, so a change to the code does not show here. To measure each commit's own code, build and deploy the contracts in the workflow and write the fixture there: see [Measure each commit's contract code](${exports.MEASURE_EACH_COMMIT_URL}). Set \`stale-fixture-note: false\` to hide this note.`;
+}
 
 
 /***/ },

@@ -1,0 +1,42 @@
+name: Budget Gate benchmarks
+
+# Sends Budget Gate's measurements to github-action-benchmark, so they appear in the same charts as
+# your other benchmarks. benchmark-path writes a JSON list of { name, unit, value } where smaller
+# is better, the format that tool calls customSmallerIsBetter.
+# Pushes to main add a point to the chart on the gh-pages branch; pull requests only compare.
+on:
+  pull_request:
+    branches: [ "main" ]
+  push:
+    branches: [ "main" ]
+
+permissions:
+  contents: write        # github-action-benchmark pushes the chart data to gh-pages on main
+  pull-requests: write
+
+jobs:
+  budget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Budget Gate
+        id: budget
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: 'tests/fixture.json'
+          binary-version: '0.2.8'
+          benchmark-path: ${{ runner.temp }}/budget-benchmark.json
+
+      # Also after a regression: the chart should show it. Skipped when core could not compare.
+      - name: Track the measurements
+        if: always() && steps.budget.outputs.benchmark-path != ''
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
+        with:
+          name: Soroban resource costs
+          tool: customSmallerIsBetter
+          output-file-path: ${{ steps.budget.outputs.benchmark-path }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: ${{ github.event_name == 'push' }}
+          # Budget Gate already decides regressions from core's exit code; the chart is for trends.
+          fail-on-alert: false
