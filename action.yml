@@ -54,6 +54,31 @@ inputs:
   history-branch:
     description: 'Branch to keep history.json on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
     required: false
+  comment-id:
+    description: 'Identity for the PR comment, so separate measurements on one pull request keep separate comments (letters, digits, ., _ or -)'
+    required: false
+  post-comment:
+    description: 'Post a ready report from report-path instead of measuring (for workflow_run posting on fork pull requests)'
+    required: false
+    default: 'false'
+  report-path:
+    description: 'Path to write the report file when measuring (for fork workflows), or to read and post when post-comment is true'
+    required: false
+  pr-number:
+    description: 'Pull request number the report belongs to; validated against the workflow run when posting'
+    required: false
+  badge:
+    description: 'true to also write badge.json (Shields.io endpoint format) on the history branch from the latest default-branch run'
+    required: false
+    default: 'false'
+  trend-chart:
+    description: 'true to also write trend.svg (CPU per function over the last measurements) on the history branch'
+    required: false
+    default: 'false'
+  verify-attestation:
+    description: 'true to verify the downloaded core binary''s build provenance with the GitHub CLI before running it'
+    required: false
+    default: 'false'
   working-directory:
     description: 'Directory to run the action in; relative paths in other inputs are resolved against it'
     required: false
