@@ -48873,7 +48873,8 @@ async function resolveBaseline(baselinePath, token, releaseBaseline, language) {
         if (fromRelease)
             return fromRelease;
     }
-    if (!fs.existsSync(baselinePath)) {
+    // A directory or other non-file at baseline-path is not a baseline (validateInputs warns).
+    if (!fs.existsSync(baselinePath) || !fs.statSync(baselinePath).isFile()) {
         return resolveCachedBaseline(baselinePath, language);
     }
     const pr = github.context.payload.pull_request;
@@ -49527,6 +49528,8 @@ async function downloadCore(binaryVersion, options = {}) {
             if (os.platform() !== 'win32') {
                 await exec.exec('chmod', ['+x', cachedPath]);
             }
+            // A damaged cache entry that no longer starts is replaced like one that fails verification.
+            await smokeRun(cachedPath, asset);
             return cachedPath;
         }
         catch (e) {
@@ -49545,6 +49548,8 @@ async function downloadCore(binaryVersion, options = {}) {
     if (options.verifyAttestation) {
         await verifyAttestation(binaryPath, options.githubToken);
     }
+    // Provenance is checked before the binary is executed at all, then it is smoke-run (#67).
+    await smokeRun(binaryPath, asset);
     core.info(`Downloaded soroban-budget-core v${version}.`);
     return binaryPath;
 }
@@ -49569,6 +49574,29 @@ async function verifyAttestation(binaryPath, token) {
         throw new Error(`Build provenance verification failed for ${binaryPath}: ${detail}`);
     }
     core.info(`Build provenance verified for ${binaryPath}.`);
+}
+// smokeRun runs the downloaded binary once with --help (#67). A binary the runner cannot execute
+// (too old a kernel, a missing system feature, a damaged tool-cache entry) then fails the step
+// here, naming the asset, instead of later as "core failed" with a failed-run comment for a
+// measurement that never ran. Its output is discarded: it is not part of the report.
+async function smokeRun(binaryPath, asset) {
+    const runner = `${os.platform()}/${os.arch()}`;
+    const advice = 'Build core and pass binary-path instead.';
+    let exitCode;
+    try {
+        exitCode = await exec.exec(binaryPath, ['--help'], {
+            ignoreReturnCode: true,
+            silent: true,
+            listeners: { stdout: () => undefined, stderr: () => undefined },
+        });
+    }
+    catch (e) {
+        throw new Error(`The downloaded ${asset} could not be started on this ${runner} runner: ${e instanceof Error ? e.message : String(e)}. ${advice}`);
+    }
+    if (exitCode !== 0) {
+        throw new Error(`The downloaded ${asset} exited with code ${exitCode} when run with --help on this ${runner} runner, so it cannot measure here. ${advice}`);
+    }
+    core.info(`${asset} runs on this runner.`);
 }
 
 
@@ -50026,6 +50054,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.isTruthy = isTruthy;
 exports.parseExecute = parseExecute;
+exports.validateInputs = validateInputs;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
@@ -50095,6 +50124,41 @@ function parseExecute(value) {
         return true;
     }
     throw new Error(`execute must be true or false, not ${JSON.stringify(value)}`);
+}
+// A core release version: 0.2.8, or one with a pre-release suffix such as 0.3.0-rc.1.
+const CORE_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
+// validateInputs catches the common input mistakes before anything is downloaded, restored or run
+// (#68). A mistake that would only fail later, with a less clear message, throws; one that is
+// ignored anyway warns. Only binary-version and the paths are echoed: never the token, and never
+// rpc-url, which can carry an API key. Core's exit code still decides pass and regression.
+function validateInputs(inputs) {
+    const { binaryVersion, binaryPath, fixturePath, newPath, rpcUrl, baselinePath } = inputs;
+    if (binaryPath && binaryVersion) {
+        core.info(`binary-path is set, so it is used and binary-version ${binaryVersion} is not downloaded.`);
+    }
+    else if (binaryVersion && binaryVersion !== 'latest' && !CORE_VERSION.test(binaryVersion)) {
+        const hint = /^v[0-9]/.test(binaryVersion) ? ` Leave out the leading v: ${binaryVersion.substring(1)}.` : '';
+        throw new Error(`binary-version must be a core release version such as 0.2.8, or latest, not ${JSON.stringify(binaryVersion)}.${hint}`);
+    }
+    if (rpcUrl && !fixturePath) {
+        core.warning('rpc-url is set but fixture-path is not, so it is ignored: core only calls the RPC to measure a fixture.');
+    }
+    if (fs.existsSync(baselinePath) && !fs.statSync(baselinePath).isFile()) {
+        core.warning(`baseline-path ${baselinePath} is not a file, so it is not used as the baseline; the cached baseline is used instead.`);
+    }
+    if (fixturePath) {
+        if (!isFile(fixturePath)) {
+            throw new Error(`fixture-path ${fixturePath} is not a file${fs.existsSync(fixturePath) ? '' : ' (it does not exist)'}. Write the fixture in an earlier step, or fix the path (relative to ${process.cwd()}).`);
+        }
+    }
+    else if (!isFile(newPath || 'new.json')) {
+        throw new Error(newPath
+            ? `new-path ${newPath} does not exist. Write the snapshot in an earlier step, or set fixture-path to measure one.`
+            : 'Neither fixture-path nor new-path is set, and new.json does not exist. Set fixture-path, or leave new-path unset and provide new.json.');
+    }
+}
+function isFile(file) {
+    return fs.existsSync(file) && fs.statSync(file).isFile();
 }
 function writeReportFile(reportPath, report) {
     if (!reportPath)
@@ -50211,6 +50275,7 @@ async function run() {
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
         }
+        validateInputs({ binaryVersion, binaryPath, fixturePath, newPath, rpcUrl, baselinePath });
         if (skip) {
             core.setOutput('result', 'skipped');
             core.setOutput('regression_detected', 'false');

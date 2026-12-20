@@ -25,11 +25,15 @@ The Action runs `soroban-budget-core`, which lives in its own repository. To try
 
 CI rebuilds `dist/` and fails if any file in it is changed, added or missing compared with the commit. The `windows-tests` job only runs the tests on Windows; it never builds or checks `dist/`. A build made on Windows can differ from CI's Linux build. When the check fails, the run uploads its own build as the `dist` artifact: download it with `gh run download <run-id> -n dist -D dist` and commit those files.
 
+### ESM-only dependencies
+
+`dist/` is a CommonJS bundle. A runtime dependency that only ships an ES module cannot be required from it, and ncc then bundles a "Cannot find module" stub in its place, with every other check green: `@actions/cache` 6.x did that (A5), and so did the `@actions/*` majors (A21). That is why `package.json` keeps them at their last CommonJS majors. CI's `build-and-test` job runs `node .github/scripts/check_commonjs.mjs` after the build: it fails when an installed runtime dependency has no entry CommonJS can load, when `dist/index.js` cannot be required, or when a file in `dist/` has such a stub. When it fails, keep the dependency at its last CommonJS version (Dependabot's ignore list already does that for the known majors).
+
 ## Rules for changes
 
 - **Measurement belongs in core.** This repo runs the core binary and reports its result. Do not reimplement diffing, thresholds or RPC calls here.
 - **Regression comes from core's exit code:** `0` pass, `1` regression, `2` error. Do not parse the Markdown report to decide.
-- **Inputs and outputs** go through `@actions/core`; fail the step with `core.setFailed`. Never log the token.
+- **Inputs and outputs** go through `@actions/core`; fail the step with `core.setFailed`. Never log the token. After every test, `__tests__/helpers/token-sweep.ts` checks that the test token reached none of the mocked logs, outputs, core's argv, comments or files; `github.getOctokit(token)` is the one allowed use.
 - **One PR comment.** The Action updates the comment carrying the hidden marker `<!-- budgetgate-report -->` instead of posting a new one.
 - **Tests** mock `@actions/exec`, `@actions/cache`, `@actions/tool-cache` and the GitHub client. No live network in tests. Build expected paths with `path.join` so tests pass on any OS.
 - **Where tests go:** one file per area in `__tests__/`: `run` (exit codes and errors), `binary`, `execute`, `baseline`, `comment` and `history`, each `.test.ts`. Add a test to the file for its area, or a new file for a new area. Shared mocks are in `__tests__/helpers/mocks.ts`, and `helpers/setup.ts` resets them before each test. Tests run in random order, so none may rely on another; repeat an order with `npm test -- --seed=<seed>`.

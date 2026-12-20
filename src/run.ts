@@ -72,6 +72,51 @@ export function parseExecute(value: string): boolean {
 }
 
 
+// A core release version: 0.2.8, or one with a pre-release suffix such as 0.3.0-rc.1.
+const CORE_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
+
+export interface InputsToValidate {
+  binaryVersion: string;
+  binaryPath: string;
+  fixturePath: string;
+  newPath: string;
+  rpcUrl: string;
+  baselinePath: string;
+}
+
+// validateInputs catches the common input mistakes before anything is downloaded, restored or run
+// (#68). A mistake that would only fail later, with a less clear message, throws; one that is
+// ignored anyway warns. Only binary-version and the paths are echoed: never the token, and never
+// rpc-url, which can carry an API key. Core's exit code still decides pass and regression.
+export function validateInputs(inputs: InputsToValidate): void {
+  const { binaryVersion, binaryPath, fixturePath, newPath, rpcUrl, baselinePath } = inputs;
+  if (binaryPath && binaryVersion) {
+    core.info(`binary-path is set, so it is used and binary-version ${binaryVersion} is not downloaded.`);
+  } else if (binaryVersion && binaryVersion !== 'latest' && !CORE_VERSION.test(binaryVersion)) {
+    const hint = /^v[0-9]/.test(binaryVersion) ? ` Leave out the leading v: ${binaryVersion.substring(1)}.` : '';
+    throw new Error(`binary-version must be a core release version such as 0.2.8, or latest, not ${JSON.stringify(binaryVersion)}.${hint}`);
+  }
+  if (rpcUrl && !fixturePath) {
+    core.warning('rpc-url is set but fixture-path is not, so it is ignored: core only calls the RPC to measure a fixture.');
+  }
+  if (fs.existsSync(baselinePath) && !fs.statSync(baselinePath).isFile()) {
+    core.warning(`baseline-path ${baselinePath} is not a file, so it is not used as the baseline; the cached baseline is used instead.`);
+  }
+  if (fixturePath) {
+    if (!isFile(fixturePath)) {
+      throw new Error(`fixture-path ${fixturePath} is not a file${fs.existsSync(fixturePath) ? '' : ' (it does not exist)'}. Write the fixture in an earlier step, or fix the path (relative to ${process.cwd()}).`);
+    }
+  } else if (!isFile(newPath || 'new.json')) {
+    throw new Error(newPath
+      ? `new-path ${newPath} does not exist. Write the snapshot in an earlier step, or set fixture-path to measure one.`
+      : 'Neither fixture-path nor new-path is set, and new.json does not exist. Set fixture-path, or leave new-path unset and provide new.json.');
+  }
+}
+
+function isFile(file: string): boolean {
+  return fs.existsSync(file) && fs.statSync(file).isFile();
+}
+
 function writeReportFile(reportPath: string, report: string): void {
   if (!reportPath) return;
   fs.writeFileSync(reportPath, report.endsWith('\n') ? report : `${report}\n`);
@@ -186,6 +231,7 @@ export async function run(): Promise<void> {
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
+    validateInputs({ binaryVersion, binaryPath, fixturePath, newPath, rpcUrl, baselinePath });
 
     if (skip) {
       core.setOutput('result', 'skipped');

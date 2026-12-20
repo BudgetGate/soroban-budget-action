@@ -3,7 +3,7 @@ import * as github from '@actions/github';
 import * as core from '@actions/core';
 import { COMMENT_MARKER } from '../src/comment';
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache, placeholderInputs } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   it('runs the binary successfully and posts a comment with no regression', async () => {
@@ -44,7 +44,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('does not treat report text as a regression when core exits 0', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
 
     mockExec.mockImplementation(async (cmd, args, options) => {
       if (options && options.listeners && options.listeners.stdout) {
@@ -60,7 +60,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('reports a regression when core exits 1 and comments on the PR', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
 
     mockExec.mockImplementation(async (cmd, args, options) => {
       if (options && options.listeners && options.listeners.stdout) {
@@ -79,7 +79,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('fails with a failed-run comment, not a regression, when core cannot compare', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
 
     // Core exits 2 on usage and runtime errors, with the reason on stderr and nothing on stdout.
     mockExec.mockImplementation(async (cmd, args, options) => {
@@ -108,7 +108,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('treats any other exit code as a failure, not a regression', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
     mockExec.mockResolvedValue(127);
 
     await run();
@@ -122,7 +122,7 @@ describe('soroban-budget-action', () => {
 
   it('catches and reports thrown errors', async () => {
     const errorMsg = 'Failed to execute binary';
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
     mockExec.mockRejectedValue(new Error(errorMsg));
 
     await run();
@@ -131,7 +131,7 @@ describe('soroban-budget-action', () => {
   });
 
   it('fails when something other than an Error is thrown', async () => {
-    mockGetInput.mockImplementation((name: string) => (name === 'execute' ? 'false' : name === 'working-directory' ? '' : name === 'comment-id' ? '' : 'default'));
+    mockGetInput.mockImplementation(placeholderInputs);
     mockExec.mockRejectedValue('spawn budget-core ENOENT');
 
     await run();

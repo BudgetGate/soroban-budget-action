@@ -97,6 +97,8 @@ jobs:
 | `report-path` | No | — | Path to write the report file when measuring (for fork workflows), or to read and post when `post-comment` is `true`. |
 | `pr-number` | No | — | Pull request number the report belongs to; validated against the workflow run when posting. |
 
+Inputs are checked before anything is downloaded or run. `binary-version` must be a release version such as `0.2.8` (no leading `v`) or `latest`; the file at `fixture-path`, or else at `new-path` (default `new.json`), must exist. `rpc-url` without `fixture-path` is ignored with a warning, and so is a `baseline-path` that is a directory.
+
 ## Outputs
 
 | Output | Description |
