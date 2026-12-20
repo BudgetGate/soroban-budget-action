@@ -48844,6 +48844,7 @@ const exec = __importStar(__nccwpck_require__(95236));
 const github = __importStar(__nccwpck_require__(93228));
 const fs = __importStar(__nccwpck_require__(79896));
 const path = __importStar(__nccwpck_require__(16928));
+const i18n_1 = __nccwpck_require__(23572);
 const committed_files_1 = __nccwpck_require__(39679);
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
 // always saved and restored at this one path. It uses '/' on every OS (Node and core accept it on
@@ -48866,14 +48867,14 @@ function mergeGroupBaseSha(mergeGroup) {
 // else the snapshot cached from the base branch, else an empty baseline with a visible note.
 // On a pull request a committed baseline file is read from the base commit, since the pull
 // request could edit it; a file written by an earlier step (not committed) is used as it is.
-async function resolveBaseline(baselinePath, token, releaseBaseline) {
+async function resolveBaseline(baselinePath, token, releaseBaseline, language) {
     if (releaseBaseline) {
         const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
         if (fromRelease)
             return fromRelease;
     }
     if (!fs.existsSync(baselinePath)) {
-        return resolveCachedBaseline(baselinePath);
+        return resolveCachedBaseline(baselinePath, language);
     }
     const pr = github.context.payload.pull_request;
     const mergeGroup = github.context.payload.merge_group;
@@ -48894,17 +48895,17 @@ async function resolveBaseline(baselinePath, token, releaseBaseline) {
         }
         return {
             path: exports.BASE_BASELINE_PATH,
-            note: `> **This pull request changes \`${baselinePath}\`.** It is compared against the base branch's copy; the new baseline applies once it is merged.`,
+            note: (0, i18n_1.formatMessage)(language, 'baselineChangedNote', { baselinePath }),
         };
     }
     core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
-    const cached = await resolveCachedBaseline(baselinePath);
-    const added = `> **This pull request adds \`${baselinePath}\`.** A baseline added by a pull request is not used until it is merged.`;
+    const cached = await resolveCachedBaseline(baselinePath, language);
+    const added = (0, i18n_1.formatMessage)(language, 'baselineAddedNote', { baselinePath });
     return { path: cached.path, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
-async function resolveCachedBaseline(baselinePath) {
+async function resolveCachedBaseline(baselinePath, language) {
     const pr = github.context.payload.pull_request;
     const mergeGroup = github.context.payload.merge_group;
     const eventBaseSha = (pr?.base?.sha ?? mergeGroupBaseSha(mergeGroup) ?? github.context.payload.before ?? '');
@@ -48938,7 +48939,10 @@ async function resolveCachedBaseline(baselinePath) {
             core.warning(`No baseline was cached for ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'this run'}; comparing against ${key} instead.`);
             return {
                 path: exports.BASELINE_CACHE_PATH,
-                note: `> **Baseline from another commit:** nothing was cached for ${baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run'}, so this compares against the newest cached baseline (\`${key.substring(exports.BASELINE_CACHE_PREFIX.length, exports.BASELINE_CACHE_PREFIX.length + 7)}\`). Changes made between the two commits show up in the deltas too.`,
+                note: (0, i18n_1.formatMessage)(language, 'baselineOtherCommitNote', {
+                    target: baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run',
+                    cachedSha: key.substring(exports.BASELINE_CACHE_PREFIX.length, exports.BASELINE_CACHE_PREFIX.length + 7),
+                }),
             };
         }
         core.warning(`No baseline file at ${baselinePath} and no cached baseline. Every function will show as new.`);
@@ -48950,7 +48954,7 @@ async function resolveCachedBaseline(baselinePath) {
     fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
     return {
         path: exports.BASELINE_CACHE_PATH,
-        note: `> **No baseline found** (no \`${baselinePath}\` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`,
+        note: (0, i18n_1.formatMessage)(language, 'baselineNoBaselineNote', { baselinePath }),
     };
 }
 // saveBaseline caches the snapshot that was just compared as the baseline for this commit.
@@ -49067,8 +49071,11 @@ exports.markCommentInProgress = markCommentInProgress;
 exports.parsePrHistory = parsePrHistory;
 exports.renderPrHistory = renderPrHistory;
 exports.failedRunComment = failedRunComment;
+exports.skippedRunComment = skippedRunComment;
+exports.updateExistingSkippedComment = updateExistingSkippedComment;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
+const i18n_1 = __nccwpck_require__(23572);
 // Hidden marker that identifies the Budget Gate report comment on a PR.
 // Without a comment id this is exactly the marker used by earlier versions, so
 // existing comments keep being updated. With an id, each id gets its own marker.
@@ -49090,9 +49097,9 @@ function commentMarker(commentId) {
         return exports.COMMENT_MARKER;
     return `<!-- budgetgate-report:${id} -->`;
 }
-function commentHeading(commentId) {
+function commentHeading(commentId, language) {
     const id = validateCommentId(commentId || '');
-    return id ? `### 📊 Soroban Resource Budget Report: ${id}` : '### 📊 Soroban Resource Budget Report';
+    return id ? (0, i18n_1.formatMessage)(language, 'headingWithId', { id }) : (0, i18n_1.formatMessage)(language, 'heading');
 }
 async function ownCommentMatcher(octokit) {
     try {
@@ -49103,13 +49110,13 @@ async function ownCommentMatcher(octokit) {
         return (c) => c.user?.type === 'Bot';
     }
 }
-function commentFooter(details) {
+function commentFooter(details, language) {
     const sha = details?.commitSha || github.context.sha || 'unknown';
     const { serverUrl, repo, runId } = github.context;
     const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-    const version = details?.coreVersion || 'unknown';
+    const version = details?.coreVersion || (0, i18n_1.formatMessage)(language, 'unknown');
     const time = details?.timestamp || new Date().toISOString();
-    return '*Generated by BudgetGate* · commit `' + sha.substring(0, 7) + '` · [workflow run](' + runUrl + ') · core ' + version + ' · ' + time;
+    return `${(0, i18n_1.formatMessage)(language, 'footerPrefix')} · ${(0, i18n_1.formatMessage)(language, 'footerCommit')} \`${sha.substring(0, 7)}\` · [${(0, i18n_1.formatMessage)(language, 'footerWorkflowRun')}](${runUrl}) · ${(0, i18n_1.formatMessage)(language, 'footerCore')} ${version} · ${time}`;
 }
 function ownCommentsWithMarker(comments, marker, isOwn) {
     return comments
@@ -49186,7 +49193,7 @@ async function reportChanged(token, body, commentId) {
     return reportContent(existing.body ?? '') !== reportContent(body);
 }
 // Mark an existing report comment as being regenerated, keeping the previous report below.
-async function markCommentInProgress(token, details, commentId) {
+async function markCommentInProgress(token, details, commentId, language) {
     const pr = github.context.payload.pull_request;
     if (!pr)
         return;
@@ -49207,7 +49214,7 @@ async function markCommentInProgress(token, details, commentId) {
         const sha = details?.commitSha || github.context.sha;
         const { serverUrl, repo, runId } = github.context;
         const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-        const note = '> ⏳ A newer commit (`' + sha.substring(0, 7) + '`) is being measured. [workflow run](' + runUrl + ')\n\n';
+        const note = (0, i18n_1.formatMessage)(language, 'inProgressNote', { sha: sha.substring(0, 7), runUrl });
         if (existing.body.startsWith(note))
             return;
         await octokit.rest.issues.updateComment({ owner: issue.owner, repo: issue.repo, comment_id: existing.id, body: note + existing.body });
@@ -49245,20 +49252,51 @@ function parsePrHistory(body) {
     }
     return out.slice(-5);
 }
-function renderPrHistory(entries) {
+function renderPrHistory(entries, language) {
     if (!entries.length)
         return '';
-    const rows = entries.map((e) => `| \`${e.commit.substring(0, 7)}\` | ${e.cpu === null ? 'unknown' : e.cpu} | ${e.result} |`).join('\n');
-    return `<details><summary>Recent runs</summary>\n\n| Commit | CPU | Result |\n|---|---:|---|\n${rows}\n\n</details>`;
+    const rows = entries.map((e) => `| \`${e.commit.substring(0, 7)}\` | ${e.cpu === null ? (0, i18n_1.formatMessage)(language, 'unknown') : e.cpu} | ${e.result} |`).join('\n');
+    return `<details><summary>${(0, i18n_1.formatMessage)(language, 'recentRunsSummary')}</summary>\n\n| ${(0, i18n_1.formatMessage)(language, 'recentRunsColCommit')} | ${(0, i18n_1.formatMessage)(language, 'recentRunsColCpu')} | ${(0, i18n_1.formatMessage)(language, 'recentRunsColResult')} |\n|---|---:|---|\n${rows}\n\n</details>`;
 }
-function failedRunComment(exitCode, details, commentId) {
+function failedRunComment(exitCode, details, commentId, language) {
     const { serverUrl, repo, runId } = github.context;
     const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-    const hint = exitCode === 2 ? '\n\n**Hint:** core exited with code 2, which usually means a usage or configuration error (bad fixture, RPC URL, or baseline). Check the workflow run log for the exact message.\n' : '';
+    const hint = exitCode === 2 ? (0, i18n_1.formatMessage)(language, 'failedRunHint') : '';
     const marker = commentMarker(commentId);
-    const heading = commentHeading(commentId);
-    const footer = details ? `\n\n${commentFooter(details)}` : '';
-    return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n**The latest run failed:** soroban-budget-core exited with code ${exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run](${runUrl}) for the error.${hint}${footer}`;
+    const heading = commentHeading(commentId, language);
+    const footer = details ? `\n\n${commentFooter(details, language)}` : '';
+    return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n${(0, i18n_1.formatMessage)(language, 'failedRunBody', { exitCode, runUrl })}${hint}${footer}`;
+}
+function skippedRunComment(details, commentId, language) {
+    const sha = (details?.commitSha || github.context.sha || 'unknown').substring(0, 7);
+    const { serverUrl, repo, runId } = github.context;
+    const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
+    const marker = commentMarker(commentId);
+    const heading = commentHeading(commentId, language);
+    const footer = details ? `\n\n${commentFooter(details, language)}` : '';
+    return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Skipped-lightgrey)\n\n${(0, i18n_1.formatMessage)(language, 'skippedRunBody', { sha, runUrl })}${footer}`;
+}
+async function updateExistingSkippedComment(token, body, commentId) {
+    const pr = github.context.payload.pull_request;
+    if (!pr)
+        return false;
+    const marker = commentMarker(commentId);
+    const octokit = github.getOctokit(token);
+    const issue = {
+        owner: github.context.repo.owner,
+        repo: github.context.repo.repo,
+        issue_number: pr.number,
+    };
+    const comments = await octokit.paginate(octokit.rest.issues.listComments, { ...issue, per_page: 100 });
+    const isOwn = await ownCommentMatcher(octokit);
+    const ownMatches = ownCommentsWithMarker(comments, marker, isOwn);
+    if (ownMatches.length === 0) {
+        return false;
+    }
+    const newest = ownMatches[ownMatches.length - 1];
+    await octokit.rest.issues.updateComment({ owner: issue.owner, repo: issue.repo, comment_id: newest.id, body });
+    core.info(`Updated PR comment ${newest.id} with skipped notice.`);
+    return true;
 }
 
 
@@ -49793,6 +49831,124 @@ async function writeHistory(token, branch, snapshot, options = {}) {
 
 /***/ },
 
+/***/ 22326
+(__unused_webpack_module, exports) {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.en = void 0;
+exports.en = {
+    heading: '### 📊 Soroban Resource Budget Report',
+    headingWithId: '### 📊 Soroban Resource Budget Report: {id}',
+    footerPrefix: '*Generated by BudgetGate*',
+    footerCommit: 'commit',
+    footerWorkflowRun: 'workflow run',
+    footerCore: 'core',
+    inProgressNote: '> ⏳ A newer commit (`{sha}`) is being measured. [workflow run]({runUrl})\n\n',
+    recentRunsSummary: 'Recent runs',
+    recentRunsColCommit: 'Commit',
+    recentRunsColCpu: 'CPU',
+    recentRunsColResult: 'Result',
+    failedRunBody: '**The latest run failed:** soroban-budget-core exited with code {exitCode} and did not produce a report. Any earlier report for this PR is out of date. See the [workflow run]({runUrl}) for the error.',
+    failedRunHint: '\n\n**Hint:** core exited with code 2, which usually means a usage or configuration error (bad fixture, RPC URL, or baseline). Check the workflow run log for the exact message.\n',
+    skippedRunBody: '**Skipped:** The latest commit (`{sha}`) was not measured (`skip: true`). Any earlier report for this PR is out of date. See the [workflow run]({runUrl}).',
+    skippedSummaryLine: 'Measurement skipped for commit `{sha}` (`skip: true`).',
+    baselineChangedNote: '> **This pull request changes `{baselinePath}`.** It is compared against the base branch\'s copy; the new baseline applies once it is merged.',
+    baselineAddedNote: '> **This pull request adds `{baselinePath}`.** A baseline added by a pull request is not used until it is merged.',
+    baselineOtherCommitNote: '> **Baseline from another commit:** nothing was cached for {target}, so this compares against the newest cached baseline (`{cachedSha}`). Changes made between the two commits show up in the deltas too.',
+    baselineNoBaselineNote: '> **No baseline found** (no `{baselinePath}` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.',
+    baselineMetaLine: 'Baseline commit: `{commit}`, age: {ageText}.',
+    baselineStaleHint: ' Hint: run the workflow on default-branch pushes to refresh the baseline.',
+    overrideAcceptedNote: '\n\n> Accepted via label `{label}`{by}{at}.',
+    unknown: 'unknown',
+};
+
+
+/***/ },
+
+/***/ 52694
+(__unused_webpack_module, exports) {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.es = void 0;
+exports.es = {
+    heading: '### 📊 Informe de Presupuesto de Recursos Soroban',
+    headingWithId: '### 📊 Informe de Presupuesto de Recursos Soroban: {id}',
+    footerPrefix: '*Generado por BudgetGate*',
+    footerCommit: 'commit',
+    footerWorkflowRun: 'ejecución del flujo',
+    footerCore: 'core',
+    inProgressNote: '> ⏳ Se está midiendo un commit más reciente (`{sha}`). [ejecución del flujo]({runUrl})\n\n',
+    recentRunsSummary: 'Ejecuciones recientes',
+    recentRunsColCommit: 'Commit',
+    recentRunsColCpu: 'CPU',
+    recentRunsColResult: 'Resultado',
+    failedRunBody: '**La última ejecución falló:** soroban-budget-core salió con el código {exitCode} y no generó un informe. Cualquier informe anterior para este PR está desactualizado. Consulta la [ejecución del flujo]({runUrl}) para ver el error.',
+    failedRunHint: '\n\n**Sugerencia:** core salió con el código 2, lo que normalmente indica un error de uso o configuración (fixture, URL de RPC o línea base incorrectos). Revisa el registro de la ejecución para ver el mensaje exacto.\n',
+    skippedRunBody: '**Omitido:** El último commit (`{sha}`) no se midió (`skip: true`). Cualquier informe anterior para este PR está desactualizado. Consulta la [ejecución del flujo]({runUrl}).',
+    skippedSummaryLine: 'Medición omitida para el commit `{sha}` (`skip: true`).',
+    baselineChangedNote: '> **Este pull request modifica `{baselinePath}`.** Se compara con la copia de la rama base; la nueva línea base se aplicará cuando se fusione.',
+    baselineAddedNote: '> **Este pull request añade `{baselinePath}`.** Una línea base añadida por un pull request no se utiliza hasta que se fusione.',
+    baselineOtherCommitNote: '> **Línea base de otro commit:** no había caché para {target}, por lo que se compara con la línea base en caché más reciente (`{cachedSha}`). Los cambios entre ambos commits también aparecen en las diferencias.',
+    baselineNoBaselineNote: '> **No se encontró línea base** (ni `{baselinePath}` ni caché de la rama base), por lo que cada función se muestra como 🆕 NEW. Se guarda una línea base cuando este flujo se ejecuta en la rama principal.',
+    baselineMetaLine: 'Commit de línea base: `{commit}`, antigüedad: {ageText}.',
+    baselineStaleHint: ' Sugerencia: ejecuta el flujo en la rama principal para actualizar la línea base.',
+    overrideAcceptedNote: '\n\n> Aceptado mediante la etiqueta `{label}`{by}{at}.',
+    unknown: 'desconocido',
+};
+
+
+/***/ },
+
+/***/ 23572
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.AVAILABLE_LANGUAGES = void 0;
+exports.resolveLanguage = resolveLanguage;
+exports.missingTranslations = missingTranslations;
+exports.formatMessage = formatMessage;
+const en_1 = __nccwpck_require__(22326);
+const es_1 = __nccwpck_require__(52694);
+const LANGUAGES = {
+    en: en_1.en,
+    es: es_1.es,
+};
+exports.AVAILABLE_LANGUAGES = Object.keys(LANGUAGES);
+function resolveLanguage(language) {
+    const normalized = (language ?? '').trim().toLowerCase();
+    if (!normalized || normalized === 'default')
+        return 'en';
+    if (!Object.prototype.hasOwnProperty.call(LANGUAGES, normalized)) {
+        throw new Error(`Unsupported language ${JSON.stringify(language)}. Available languages: ${exports.AVAILABLE_LANGUAGES.join(', ')}`);
+    }
+    return normalized;
+}
+function missingTranslations(language) {
+    const lang = resolveLanguage(language);
+    const dict = LANGUAGES[lang] ?? en_1.en;
+    return Object.keys(en_1.en).filter((k) => !dict[k]);
+}
+function formatMessage(language, key, vars) {
+    const lang = resolveLanguage(language);
+    const dict = LANGUAGES[lang] ?? en_1.en;
+    let template = dict[key] ?? en_1.en[key];
+    if (vars) {
+        for (const [k, v] of Object.entries(vars)) {
+            template = template.split(`{${k}}`).join(String(v));
+        }
+    }
+    return template;
+}
+
+
+/***/ },
+
 /***/ 79786
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -49842,6 +49998,7 @@ const fs = __importStar(__nccwpck_require__(79896));
 const path = __importStar(__nccwpck_require__(16928));
 const baseline_1 = __nccwpck_require__(89860);
 const comment_1 = __nccwpck_require__(62246);
+const i18n_1 = __nccwpck_require__(23572);
 const committed_files_1 = __nccwpck_require__(39679);
 const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
@@ -50004,6 +50161,8 @@ async function run() {
         const commentId = (0, comment_1.validateCommentId)(core.getInput('comment-id'));
         const postComment = isTruthy(core.getInput('post-comment'));
         const reportPath = core.getInput('report-path');
+        const skip = isTruthy(core.getInput('skip'));
+        const language = (0, i18n_1.resolveLanguage)(core.getInput('language'));
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -50015,6 +50174,25 @@ async function run() {
         }
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
+        }
+        if (skip) {
+            core.setOutput('result', 'skipped');
+            core.setOutput('regression_detected', 'false');
+            core.info('Skipping measurement (skip: true).');
+            const sha = (github.context.sha || 'unknown').substring(0, 7);
+            const summaryLine = (0, i18n_1.formatMessage)(language, 'skippedSummaryLine', { sha });
+            const skippedComment = (0, comment_1.skippedRunComment)({ commitSha: github.context.sha }, commentId, language);
+            await writeSummary(`${summaryLine}\n\n${skippedComment}`);
+            writeReportFile(reportPath, skippedComment);
+            if (github.context.payload.pull_request && token) {
+                try {
+                    await (0, comment_1.updateExistingSkippedComment)(token, skippedComment, commentId);
+                }
+                catch (e) {
+                    core.warning(`Could not update existing PR comment: ${e}`);
+                }
+            }
+            return;
         }
         if (postComment) {
             if (!reportPath) {
@@ -50030,7 +50208,7 @@ async function run() {
                 throw new Error(`report file ${reportPath} has no report text`);
             }
             const limited = cleaned.length > 65000 ? `${cleaned.slice(0, 65000)}\n\n…truncated` : cleaned;
-            const report = `${(0, comment_1.commentMarker)(commentId)}\n${(0, comment_1.commentHeading)(commentId)}\n\n${limited}`;
+            const report = `${(0, comment_1.commentMarker)(commentId)}\n${(0, comment_1.commentHeading)(commentId, language)}\n\n${limited}`;
             await (0, comment_1.upsertReportComment)(token, report, commentId, prNumber);
             core.info(`Posted report from ${reportPath} to pull request #${prNumber}.`);
             return;
@@ -50065,22 +50243,22 @@ async function run() {
         // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
         // the note could stay on a comment this run leaves alone.
         if (github.context.payload.pull_request && commentMode === 'always') {
-            await (0, comment_1.markCommentInProgress)(token, { commitSha: github.context.sha, coreVersion }, commentId);
+            await (0, comment_1.markCommentInProgress)(token, { commitSha: github.context.sha, coreVersion }, commentId, language);
         }
-        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline);
+        const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, releaseBaseline, language);
         // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
         try {
             const raw = fs.readFileSync(baseline.path, 'utf8');
             const parsed = JSON.parse(raw);
             const commitRaw = typeof parsed.commit_sha === 'string' ? parsed.commit_sha : '';
             const generatedRaw = typeof parsed.generated_at === 'string' ? parsed.generated_at : '';
-            const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : 'unknown';
+            const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : (0, i18n_1.formatMessage)(language, 'unknown');
             const ms = generatedRaw ? Date.parse(generatedRaw) : NaN;
             const ageDays = Number.isFinite(ms) ? Math.floor((Date.now() - ms) / 86400000) : NaN;
-            const ageText = Number.isFinite(ageDays) ? `${ageDays} day${ageDays === 1 ? '' : 's'}` : 'unknown';
-            let line = `Baseline commit: \`${commit}\`, age: ${ageText}.`;
+            const ageText = Number.isFinite(ageDays) ? `${ageDays} day${ageDays === 1 ? '' : 's'}` : (0, i18n_1.formatMessage)(language, 'unknown');
+            let line = (0, i18n_1.formatMessage)(language, 'baselineMetaLine', { commit, ageText });
             if (Number.isFinite(ageDays) && ageDays > 7) {
-                line += ' Hint: run the workflow on default-branch pushes to refresh the baseline.';
+                line += (0, i18n_1.formatMessage)(language, 'baselineStaleHint');
             }
             baseline.note = baseline.note ? `${baseline.note}\n\n${line}` : line;
         }
@@ -50107,12 +50285,13 @@ async function run() {
         // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
         // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
         if (exitCode !== 0 && exitCode !== 1) {
+            core.setOutput('result', 'error');
             core.setOutput('regression_detected', 'false');
             const detail = errorOutput.trim() || 'no error output';
             core.setFailed(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`);
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
             const details = { commitSha: github.context.sha, coreVersion };
-            const failedReport = (0, comment_1.failedRunComment)(exitCode, details, commentId);
+            const failedReport = (0, comment_1.failedRunComment)(exitCode, details, commentId, language);
             await writeSummary(failedReport);
             writeReportFile(reportPath, failedReport);
             try {
@@ -50178,7 +50357,11 @@ async function run() {
             }
         }
         const overrideNote = acceptedOverride
-            ? `\n\n> Accepted via label \`${overrideLabel}\`${acceptedBy ? ` by ${acceptedBy}` : ''}${acceptedAt ? ` on ${acceptedAt}` : ''}.`
+            ? (0, i18n_1.formatMessage)(language, 'overrideAcceptedNote', {
+                label: overrideLabel,
+                by: acceptedBy ? ` by ${acceptedBy}` : '',
+                at: acceptedAt ? ` on ${acceptedAt}` : '',
+            })
             : '';
         const note = baseline.note ? `${baseline.note}\n\n` : '';
         // PR history (#119): read the previous comment's hidden data and append this run.
@@ -50226,12 +50409,12 @@ async function run() {
                 totalCpu = null;
             }
             const merged = [...previous, { commit: github.context.sha, cpu: totalCpu, result: (hasRegression ? 'fail' : 'pass') }].slice(-5);
-            historySection = (0, comment_1.renderPrHistory)(merged);
+            historySection = (0, comment_1.renderPrHistory)(merged, language);
             historyHidden = `<!-- budgetgate-pr-history:${JSON.stringify(merged)} -->`;
         }
         const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
         const details = { commitSha: github.context.sha, coreVersion };
-        const report = `${(0, comment_1.commentMarker)(commentId)}\n${(0, comment_1.commentHeading)(commentId)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${(0, comment_1.commentFooter)(details)}`;
+        const report = `${(0, comment_1.commentMarker)(commentId)}\n${(0, comment_1.commentHeading)(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${(0, comment_1.commentFooter)(details, language)}`;
         // The job summary shows the report on every run, including where a comment cannot be posted.
         await writeSummary(report);
         writeReportFile(reportPath, report);
@@ -50339,6 +50522,7 @@ async function run() {
         }
         const regressionFailed = hasRegression && !acceptedOverride;
         core.setOutput('regression_detected', regressionFailed.toString());
+        core.setOutput('result', regressionFailed ? 'regression' : 'passed');
         if (regressionFailed) {
             core.setFailed(execute
                 ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'

@@ -1,0 +1,34 @@
+import { ReportMessages } from './en';
+
+export const es: Partial<ReportMessages> = {
+  heading: '### 📊 Informe de Presupuesto de Recursos Soroban',
+  headingWithId: '### 📊 Informe de Presupuesto de Recursos Soroban: {id}',
+  footerPrefix: '*Generado por BudgetGate*',
+  footerCommit: 'commit',
+  footerWorkflowRun: 'ejecución del flujo',
+  footerCore: 'core',
+  inProgressNote: '> ⏳ Se está midiendo un commit más reciente (`{sha}`). [ejecución del flujo]({runUrl})\n\n',
+  recentRunsSummary: 'Ejecuciones recientes',
+  recentRunsColCommit: 'Commit',
+  recentRunsColCpu: 'CPU',
+  recentRunsColResult: 'Resultado',
+  failedRunBody:
+    '**La última ejecución falló:** soroban-budget-core salió con el código {exitCode} y no generó un informe. Cualquier informe anterior para este PR está desactualizado. Consulta la [ejecución del flujo]({runUrl}) para ver el error.',
+  failedRunHint:
+    '\n\n**Sugerencia:** core salió con el código 2, lo que normalmente indica un error de uso o configuración (fixture, URL de RPC o línea base incorrectos). Revisa el registro de la ejecución para ver el mensaje exacto.\n',
+  skippedRunBody:
+    '**Omitido:** El último commit (`{sha}`) no se midió (`skip: true`). Cualquier informe anterior para este PR está desactualizado. Consulta la [ejecución del flujo]({runUrl}).',
+  skippedSummaryLine: 'Medición omitida para el commit `{sha}` (`skip: true`).',
+  baselineChangedNote:
+    '> **Este pull request modifica `{baselinePath}`.** Se compara con la copia de la rama base; la nueva línea base se aplicará cuando se fusione.',
+  baselineAddedNote:
+    '> **Este pull request añade `{baselinePath}`.** Una línea base añadida por un pull request no se utiliza hasta que se fusione.',
+  baselineOtherCommitNote:
+    '> **Línea base de otro commit:** no había caché para {target}, por lo que se compara con la línea base en caché más reciente (`{cachedSha}`). Los cambios entre ambos commits también aparecen en las diferencias.',
+  baselineNoBaselineNote:
+    '> **No se encontró línea base** (ni `{baselinePath}` ni caché de la rama base), por lo que cada función se muestra como 🆕 NEW. Se guarda una línea base cuando este flujo se ejecuta en la rama principal.',
+  baselineMetaLine: 'Commit de línea base: `{commit}`, antigüedad: {ageText}.',
+  baselineStaleHint: ' Sugerencia: ejecuta el flujo en la rama principal para actualizar la línea base.',
+  overrideAcceptedNote: '\n\n> Aceptado mediante la etiqueta `{label}`{by}{at}.',
+  unknown: 'desconocido',
+};
