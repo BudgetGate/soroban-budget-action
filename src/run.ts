@@ -3,8 +3,9 @@ import * as github from '@actions/github';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
-import { resolveBaseline, saveBaseline } from './baseline';
-import { CommentDetails, commentFooter, commentHeading, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, skippedRunComment, updateExistingSkippedComment, upsertReportComment, validateCommentId } from './comment';
+import { StringDecoder } from 'string_decoder';
+import { measurementScope, resolveBaseline, saveBaseline } from './baseline';
+import { boundCommentBody, CommentDetails, commentFooter, commentHeading, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, skippedRunComment, updateExistingSkippedComment, upsertReportComment, validateCommentId } from './comment';
 import { formatMessage, resolveLanguage } from './i18n';
 import { rejectPullRequestFile, trackedPath } from './committed-files';
 import { coreArgs, THRESHOLD_INPUTS } from './core-args';
@@ -536,7 +537,8 @@ export async function run(): Promise<void> {
       await markCommentInProgress(token, { commitSha: github.context.sha, coreVersion }, commentId, language);
     }
 
-    const baseline = await resolveBaseline(baselinePath, token, releaseBaseline, language);
+    const scope = measurementScope(fixturePath, newPath);
+    const baseline = await resolveBaseline(baselinePath, token, scope, releaseBaseline, language, { branch: historyBranch, file: historyFile });
     // Known for certain once the baseline is resolved, so it is set on every path from here (#110).
     core.setOutput('baseline_found', String(!baseline.empty));
     // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
@@ -562,23 +564,36 @@ export async function run(): Promise<void> {
     let output = '';
     let errorOutput = '';
 
+    // Core writes emoji (🆕, ❌), and a chunk can end inside one. A decoder per stream keeps the
+    // bytes of a split character until the rest arrives, where Buffer.toString() would write U+FFFD.
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     const options: exec.ExecOptions = {};
     options.listeners = {
       stdout: (data: Buffer) => {
-        output += data.toString();
+        output += stdoutDecoder.write(data);
       },
       stderr: (data: Buffer) => {
-        errorOutput += data.toString();
+        errorOutput += stderrDecoder.write(data);
       }
     };
 
     options.ignoreReturnCode = true;
 
-    // The snapshot core compares against the baseline; it becomes the next baseline on the default branch.
-    const snapshotPath = fixturePath ? 'new.json' : newPath || 'new.json';
+    // The snapshot core compares against the baseline; it becomes the next baseline on the default
+    // branch. A fixture run writes it under .budgetgate/, named by the measurement, so two steps in
+    // one job do not overwrite each other's (#65).
+    const snapshotPath = fixturePath ? `.budgetgate/snapshot-${scope}.json` : newPath || 'new.json';
+    if (fixturePath) {
+      fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+      core.info(`Core writes the measured snapshot to ${snapshotPath}.`);
+    }
     const args = coreArgs({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute, thresholds, failOnCapWarning });
 
     const exitCode = await exec.exec(binaryPath, args, options);
+    // Flush what the decoders still hold: bytes of a character core never finished.
+    output += stdoutDecoder.end();
+    errorOutput += stderrDecoder.end();
 
     // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
     // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
@@ -594,7 +609,7 @@ export async function run(): Promise<void> {
       await writeSummary(failedReport);
       writeReportFile(reportPath, failedReport);
       try {
-        await upsertReportComment(token, failedReport, commentId);
+        await upsertReportComment(token, boundCommentBody(failedReport, ''), commentId);
       } catch (e) {
         core.warning(`Could not update the PR comment: ${e}`);
       }
@@ -763,13 +778,16 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
+      // The job summary above has the full report; the comment is cut to GitHub's limit (#64).
+      // GitHub's comment limit applies to the comment only; the job summary keeps the full report (#64).
+      const commentBody = boundCommentBody(commentReport, commentOutput, details);
       let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
-        shouldComment = await reportChanged(token, commentReport, commentId);
+        shouldComment = await reportChanged(token, commentBody, commentId);
       }
       if (shouldComment) {
         try {
-          await upsertReportComment(token, commentReport, commentId);
+          await upsertReportComment(token, commentBody, commentId);
         } catch (e) {
           core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
         }
@@ -824,7 +842,7 @@ export async function run(): Promise<void> {
         if (before !== undefined && snapshotCheck.functions < before * FEWER_FUNCTIONS_SHARE) {
           core.warning(`The snapshot ${snapshotPath} has ${snapshotCheck.functions} function${snapshotCheck.functions === 1 ? '' : 's'}, the baseline had ${before}. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.`);
         }
-        await saveBaseline(snapshotPath);
+        await saveBaseline(snapshotPath, scope);
         if (historyBranch && isDefaultBranchPush()) {
           try {
             await appendToHistory(token, historyBranch, snapshotPath, {

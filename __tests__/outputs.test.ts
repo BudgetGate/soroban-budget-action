@@ -1,7 +1,7 @@
 import * as github from '@actions/github';
 import * as fs from 'fs';
 import { run } from '../src/run';
-import { mockCreateComment, mockExec, mockGetInput, mockListComments, mockPaginate, mockSetFailed, mockSetOutput, mockUpdateComment } from './helpers/mocks';
+import { mockCreateComment, mockExec, mockGetInput, mockListComments, mockPaginate, mockSetFailed, mockSetOutput, mockUpdateComment, snapshotOf } from './helpers/mocks';
 
 // The result output and the outputs that describe a run (#110).
 describe('outputs', () => {
@@ -9,8 +9,8 @@ describe('outputs', () => {
   const inputs = (overrides: Record<string, string> = {}) => (name: string) =>
     ({ 'github-token': 'fake-token', 'baseline-path': 'base.json', 'fixture-path': 'fixture.json', 'binary-path': './budget-core', ...overrides } as Record<string, string>)[name] ?? '';
   // core exits with exitCode; with a snapshot it writes one first, as a fixture run does.
-  const core = (exitCode: number, snapshot: string | null = SNAPSHOT) => async () => {
-    if (snapshot !== null) fs.writeFileSync('new.json', snapshot);
+  const core = (exitCode: number, snapshot: string | null = SNAPSHOT) => async (_cmd: string, args: string[]) => {
+    if (snapshot !== null) fs.writeFileSync(snapshotOf(args), snapshot);
     return exitCode;
   };
   const outputs = (): Record<string, string> => Object.fromEntries(mockSetOutput.mock.calls.map((c) => [c[0], c[1]]));

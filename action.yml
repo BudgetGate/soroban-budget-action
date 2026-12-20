@@ -36,7 +36,7 @@ inputs:
     required: false
     default: 'false'
   history-branch:
-    description: 'Branch to keep history JSON files on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. Off when empty'
+    description: 'Branch to keep history JSON files on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. When the cache has no baseline, a pull request compares against the base commit''s snapshot there, else the newest. Off when empty'
     required: false
   history-file:
     description: 'Path of the history JSON file on history-branch (e.g. contracts/token/history.json). Defaults to history.json'

@@ -3,7 +3,7 @@ import * as github from '@actions/github';
 import * as fs from 'fs';
 import { BADGE_FILE, HISTORY_FILE, HISTORY_LIMIT, HISTORY_MAX_LIMIT, parseHistoryLimit, TREND_FILE, validateHistoryFile } from '../src/history';
 import { run } from '../src/run';
-import { mockGetInput, mockSetFailed, mockExec, mockPaginate } from './helpers/mocks';
+import { mockGetInput, mockSetFailed, mockExec, mockPaginate, snapshotOf } from './helpers/mocks';
 
 describe('soroban-budget-action', () => {
   describe('history', () => {
@@ -40,9 +40,12 @@ describe('soroban-budget-action', () => {
 
     beforeEach(() => {
       push('refs/heads/main');
+      // A baseline file, so these runs only write the history; reading it for a baseline is tested
+      // in history-baseline.test.ts.
+      fs.writeFileSync('baseline.json', '{"schema_version":"2.0","functions":[]}');
       mockGetInput.mockImplementation(inputs());
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', JSON.stringify(NEW_SNAPSHOT));
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), JSON.stringify(NEW_SNAPSHOT));
         return 0;
       });
       repos = {
@@ -209,8 +212,8 @@ describe('soroban-budget-action', () => {
 
     it('marks the badge as a regression when the latest default-branch run regressed', async () => {
       mockGetInput.mockImplementation(inputs({ badge: 'true' }));
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', JSON.stringify(NEW_SNAPSHOT));
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), JSON.stringify(NEW_SNAPSHOT));
         return 1;
       });
       repos.getContent.mockResolvedValue(existingHistory([]));
@@ -277,8 +280,8 @@ describe('soroban-budget-action', () => {
         { name: 'has no commit_sha', snapshot: { schema_version: '1.0', functions: [{ name: 'f', cpu_instructions: 1 }] } },
         { name: 'has an empty commit_sha', snapshot: { schema_version: '2.0', commit_sha: '', functions: [{ name: 'f', cpu_instructions: 1 }] } },
       ])('appends when the new snapshot $name', async ({ snapshot }) => {
-        mockExec.mockImplementation(async () => {
-          fs.writeFileSync('new.json', JSON.stringify(snapshot));
+        mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+          fs.writeFileSync(snapshotOf(args), JSON.stringify(snapshot));
           return 0;
         });
         repos.getContent.mockResolvedValue(existingHistory([snap(''), { schema_version: '1.0', functions: [] }]));

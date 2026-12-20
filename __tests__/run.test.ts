@@ -6,7 +6,8 @@ import * as github from '@actions/github';
 import * as core from '@actions/core';
 import { COMMENT_MARKER } from '../src/comment';
 import { run, sanitizeAnnotationText } from '../src/run';
-import { BOT, mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockDownloadTool, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache, placeholderInputs } from './helpers/mocks';
+import { BOT, mockGetInput, mockSetFailed, mockSetOutput, mockExec, mockDownloadTool, mockCreateComment, mockUpdateComment, mockListComments, mockPaginate, mockSaveCache, placeholderInputs, snapshotOf, fixtureSnapshot } from './helpers/mocks';
+import { baselineCachePrefix, measurementScope } from '../src/baseline';
 
 describe('soroban-budget-action', () => {
   it('runs the binary successfully and posts a comment with no regression', async () => {
@@ -174,21 +175,21 @@ describe('soroban-budget-action', () => {
     it('saves a baseline on a scheduled run when save-on includes schedule', async () => {
       event('refs/heads/main', 'schedule');
       mockGetInput.mockImplementation(inputs({ 'save-on': 'push,schedule' }));
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
       await run();
 
-      expect(mockSaveCache).toHaveBeenCalledWith(['.budgetgate/baseline.json'], 'budgetgate-baseline-headsha', undefined, true);
+      expect(mockSaveCache).toHaveBeenCalledWith(['.budgetgate/baseline.json'], `${baselineCachePrefix(measurementScope('fixture.json', ''))}headsha`, undefined, true);
     });
 
     it('saves a baseline on a branch that matches baseline-branches', async () => {
       event('refs/heads/release/1.2', 'push');
       mockGetInput.mockImplementation(inputs({ 'baseline-branches': 'main,release/*' }));
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -214,8 +215,8 @@ describe('soroban-budget-action', () => {
         writable: true,
       });
       mockGetInput.mockImplementation(inputs({ 'save-on': 'pull_request', 'baseline-branches': '*' }));
-      mockExec.mockImplementation(async () => {
-        fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
+      mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+        fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[{"name":"f"}]}');
         return 0;
       });
 
@@ -444,8 +445,8 @@ describe('soroban-budget-action', () => {
           },
         });
         mockGetInput.mockImplementation(inputs({ 'history-branch': 'budgetgate-history' }));
-        mockExec.mockImplementation(async () => {
-          fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f","cpu_instructions":1}]}');
+        mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+          fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[{"name":"f","cpu_instructions":1}]}');
           return 1;
         });
 
@@ -622,6 +623,12 @@ describe('soroban-budget-action', () => {
     });
 
     describe('collapsible report (#115)', () => {
+      // The snapshot core wrote: new.json in --new mode, the measurement's own file in fixture mode (#65).
+      const writeMeasured = (text: string) => {
+        fs.writeFileSync('new.json', text);
+        fs.mkdirSync('.budgetgate', { recursive: true });
+        fs.writeFileSync(fixtureSnapshot(), text);
+      };
       const makeTable = (fnCount: number, status = '✅ OK') => {
         const rows = [
           '| Function | Metric | Baseline | New | Delta | % Change | % of Cap | Status |',
@@ -638,7 +645,7 @@ describe('soroban-budget-action', () => {
 
       it('keeps a 5-function passing report (27 lines) unfolded under auto', async () => {
         const shortReport = makeTable(5);
-        fs.writeFileSync('new.json', JSON.stringify({
+        writeMeasured(JSON.stringify({
           schema_version: '2.0',
           functions: Array.from({ length: 5 }, (_, i) => ({ name: `fn_${i}`, cpu_instructions: 100 })),
         }));
@@ -657,7 +664,7 @@ describe('soroban-budget-action', () => {
 
       it('folds a 20-function passing report (102 lines) in PR comment under auto, keeping status, count, and notes above the fold, and never folds job summary', async () => {
         const report20 = `${makeTable(20)}\n\nThe baseline was measured on testnet, not futurenet, so every function is compared as new.\n\n% of Cap uses the network's per-transaction limits at protocol 22, ledger 500.\n`;
-        fs.writeFileSync('new.json', JSON.stringify({
+        writeMeasured(JSON.stringify({
           schema_version: '2.0',
           functions: Array.from({ length: 20 }, (_, i) => ({ name: `fn_${i}`, cpu_instructions: 100 })),
         }));
@@ -717,7 +724,7 @@ describe('soroban-budget-action', () => {
           '',
           'A call that simulates but fails when it runs usually has a footprint or resource estimate that is wrong for the ledger state it runs on.',
         ].join('\n');
-        fs.writeFileSync('new.json', JSON.stringify({
+        writeMeasured(JSON.stringify({
           schema_version: '2.0',
           functions: [{ name: 'fn_0', cpu_instructions: 100 }, { name: 'fn_1', cpu_instructions: 100 }],
         }));
@@ -756,7 +763,7 @@ describe('soroban-budget-action', () => {
       it('transitions an existing PR comment cleanly from folded to open on regression, and back to folded on fix', async () => {
         const report20Pass = makeTable(20, '✅ OK');
         const report20Fail = makeTable(20, '❌ REGRESSION');
-        fs.writeFileSync('new.json', JSON.stringify({
+        writeMeasured(JSON.stringify({
           schema_version: '2.0',
           functions: Array.from({ length: 20 }, (_, i) => ({ name: `fn_${i}`, cpu_instructions: 100 })),
         }));

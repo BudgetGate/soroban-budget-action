@@ -1,6 +1,6 @@
 import { THRESHOLD_INPUTS } from '../src/core-args';
 import { run } from '../src/run';
-import { mockCreateComment, mockExec, mockGetInput, mockSetFailed } from './helpers/mocks';
+import { mockCreateComment, mockExec, mockGetInput, mockSetFailed, fixtureSnapshot } from './helpers/mocks';
 
 // Threshold inputs are passed through to core's flags of the same name (#62).
 describe('threshold inputs', () => {
@@ -16,7 +16,7 @@ describe('threshold inputs', () => {
   const body = (): string => mockCreateComment.mock.calls[0]?.[0]?.body ?? '';
 
   it('passes nothing when no threshold input is set', async () => {
-    expect(await argsWith(fixture)).toEqual(['--baseline', expect.any(String), '--fixture', 'fixture.json', '--output-json', 'new.json', '--commit-sha', 'headsha']);
+    expect(await argsWith(fixture)).toEqual(['--baseline', expect.any(String), '--fixture', 'fixture.json', '--output-json', fixtureSnapshot(), '--commit-sha', 'headsha']);
     expect(await argsWith(base)).toEqual(['--baseline', expect.any(String), '--new', 'new.json']);
     expect(body()).not.toContain('Thresholds set');
   });

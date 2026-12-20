@@ -2,11 +2,11 @@ import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as fs from 'fs';
 import * as path from 'path';
-import { BASELINE_CACHE_PATH, BASELINE_CACHE_PREFIX } from '../src/baseline';
+import { BASELINE_CACHE_PATH, BASELINE_CACHE_PREFIX, baselineCachePrefix, measurementScope } from '../src/baseline';
 import { checkedHistory } from '../src/history';
 import { run } from '../src/run';
 import { checkSnapshot, checkSnapshotFile } from '../src/snapshot';
-import { mockCreateComment, mockExec, mockGetInput, mockPaginate, mockRestoreCache, mockSaveCache, mockSetFailed } from './helpers/mocks';
+import { mockCreateComment, mockExec, mockGetInput, mockPaginate, mockRestoreCache, mockSaveCache, mockSetFailed, snapshotOf, fixtureSnapshot } from './helpers/mocks';
 
 // Snapshots are checked before they become a baseline or history, and after a restore (#199).
 const FIXTURES = path.join(__dirname, 'fixtures', 'snapshots');
@@ -84,8 +84,8 @@ describe('saving the snapshot', () => {
     (github.getOctokit as jest.Mock).mockReturnValue({ paginate: mockPaginate, rest: { repos, git, issues: {} } });
   };
   // core writes the given snapshot and exits with exitCode.
-  const core_ = (data: unknown, exitCode = 0) => async () => {
-    fs.writeFileSync('new.json', typeof data === 'string' ? data : JSON.stringify(data));
+  const core_ = (data: unknown, exitCode = 0) => async (_cmd: string, args: string[]) => {
+    fs.writeFileSync(snapshotOf(args), typeof data === 'string' ? data : JSON.stringify(data));
     return exitCode;
   };
 
@@ -99,7 +99,7 @@ describe('saving the snapshot', () => {
 
     await run();
 
-    expect(mockSaveCache).toHaveBeenCalledWith([BASELINE_CACHE_PATH], `${BASELINE_CACHE_PREFIX}headsha`, undefined, true);
+    expect(mockSaveCache).toHaveBeenCalledWith([BASELINE_CACHE_PATH], `${baselineCachePrefix(measurementScope('fixture.json', ''))}headsha`, undefined, true);
     expect(git.updateRef).toHaveBeenCalled();
   });
 
@@ -112,7 +112,7 @@ describe('saving the snapshot', () => {
 
     await run();
 
-    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^The snapshot new\\.json is not saved as the baseline or added to history\\.json: .*${reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*\\. The result of this run is not affected; the previous baseline stays\\.$`)));
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^The snapshot \\S+ is not saved as the baseline or added to history\\.json: .*${reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*\\. The result of this run is not affected; the previous baseline stays\\.$`)));
     expect(mockSaveCache).not.toHaveBeenCalled();
     expect(git.updateRef).not.toHaveBeenCalled();
     expect(mockSetFailed).not.toHaveBeenCalled();
@@ -133,7 +133,7 @@ describe('saving the snapshot', () => {
 
     await run();
 
-    expect(core.warning).toHaveBeenCalledWith('The snapshot new.json has 3 functions, the baseline had 20. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.');
+    expect(core.warning).toHaveBeenCalledWith(`The snapshot ${fixtureSnapshot()} has 3 functions, the baseline had 20. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.`);
     expect(mockSaveCache).toHaveBeenCalled();
   });
 

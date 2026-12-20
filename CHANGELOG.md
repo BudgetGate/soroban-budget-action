@@ -12,6 +12,7 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 - Outputs `result` (`pass`, `regression`, `skipped` or `error`, set on every run including invalid inputs), `functions_measured`, `baseline_found` and `regression_accepted`. `regression_detected` is unchanged. Output names and values are now documented as stable, with the rule for changing them, and `examples/use-result.yml` reads `result` in a second job (#110).
 - Input `collapse-report` (`auto`, `always`, `never`; default `auto`): a passing report with more than 30 table lines is folded in `<details>` in the PR comment, with the status, the number of compared functions and every note above the fold. A failing report stays open, and the job summary is never folded (#115).
 - Input `annotations` (default `true`): one error annotation per run, on the committed fixture file for a regression, or without a file for a failed run, and never with core's stderr (#114).
+- When the cache has no baseline and `history-branch` is set, a pull request compares against the base commit's snapshot in `history.json` on that branch, else its newest snapshot, and the comment says which. A missing or unreadable history, or a snapshot without `schema_version` and `functions`, falls through to the empty baseline with a warning (#61).
 
 ### CI
 - `build-and-test` checks that the CommonJS bundle can load every runtime dependency (`.github/scripts/check_commonjs.mjs`): installed metadata with no CommonJS entry, a `dist/index.js` that cannot be required, or an ncc "Cannot find module" stub in any `dist/` file fails it (#73).
@@ -19,9 +20,12 @@ All notable changes to the Budget Gate GitHub Action. The format follows [Keep a
 ### Fixed
 - `regression_detected` is `false` on every run that fails before core reports, and stays `true` when something fails after core found a regression (#69).
 - Events without a base commit (schedule, manual runs, releases, the first push of a branch or tag) compare against the measured commit's own baseline instead of any commit's (#66).
+- Core's stdout and stderr are decoded with a `StringDecoder` per stream, so an emoji split across two output chunks no longer turns into U+FFFD in the comment or failure message (#63).
+- A report longer than GitHub's 65,536-character comment limit is cut at a row boundary, with a note linking the run whose job summary has the full report, so the comment is still posted and updated in place (#64).
 
 ### Changed
 - `history.json` is written compactly, one snapshot per line, instead of indented: about 39% smaller (775 KB instead of 1.25 MB for 200 snapshots of 20 functions), under the Contents API's 1 MB limit. Existing files are converted on the next write; readers need no change. `scripts/history-stats.mjs` prints a history's size, snapshot count and largest functions (#193).
+- Each measurement has its own baseline cache entries (`budgetgate-baseline-<scope>-<sha>`, the scope named from `fixture-path`, else `new-path`), and a fixture run writes its snapshot to `.budgetgate/snapshot-<scope>.json`, so two Budget Gate steps in one workflow no longer overwrite each other's snapshot or baseline. Entries saved before this change are not used; the first pull request after upgrading may report no baseline, until the next default-branch push (#65).
 - `isDefaultBranchPush` no longer treats scheduled or manual runs as pushes: baselines and history are written on pushes by default; `save-on` selects other events on purpose.
 
 ## [v0.2.4] - 2026-12-16

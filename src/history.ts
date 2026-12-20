@@ -136,6 +136,40 @@ export function checkedHistory(text: string, branch: string, file: string = HIST
   return list;
 }
 
+type Octokit = ReturnType<typeof github.getOctokit>;
+
+// readHistory returns the checked snapshots in a history file on the branch (checkedHistory), or
+// undefined when the branch or the file does not exist. A file that is not a history throws.
+async function readHistory(octokit: Octokit, branch: string, file: string): Promise<unknown[] | undefined> {
+  const { owner, repo } = github.context.repo;
+  let existing;
+  try {
+    existing = await octokit.rest.repos.getContent({ owner, repo, path: file, ref: branch });
+  } catch (e) {
+    if (isNotFound(e)) return undefined;
+    throw e;
+  }
+  if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
+    throw new Error(`${file} on ${branch} is not a file`);
+  }
+  // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
+  // to 100 MB. Written compactly (serializeHistory), 200 snapshots of a contract with 20
+  // functions are about 775 KB, under the limit; indented, as versions up to v0.2.4 wrote them,
+  // about 1.25 MB, which needed the blob API.
+  let encoded = existing.data.content;
+  if (!encoded && existing.data.size > 0) {
+    const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
+    encoded = blob.data.content;
+  }
+  return checkedHistory(Buffer.from(encoded, 'base64').toString('utf8'), branch, file);
+}
+
+// readHistorySnapshots returns the snapshots on the history branch, oldest first, or undefined
+// when the branch or the file does not exist (#61: a baseline when the cache has none).
+export async function readHistorySnapshots(token: string, branch: string, file: string = HISTORY_FILE): Promise<unknown[] | undefined> {
+  return readHistory(github.getOctokit(token), branch, validateHistoryFile(file));
+}
+
 // writeHistory writes history.json, and the optional badge.json and trend.svg, in one commit.
 // If the branch moves before the ref update, the whole write is retried from the new head, so
 // the files never disagree about which snapshot they describe.
@@ -162,24 +196,8 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
 
   let snapshots: unknown[] = [];
   if (branchExists) {
-    try {
-      const existing = await octokit.rest.repos.getContent({ owner, repo, path: historyFile, ref: branch });
-      if (Array.isArray(existing.data) || existing.data.type !== 'file' || !('content' in existing.data)) {
-        throw new Error(`${historyFile} on ${branch} is not a file`);
-      }
-      // For files over 1 MB the Contents API leaves `content` empty; the blob API returns files up
-      // to 100 MB. Written compactly (serializeHistory), 200 snapshots of a contract with 20
-      // functions are about 775 KB, under the limit; indented, as versions up to v0.2.4 wrote them,
-      // about 1.25 MB, which needed the blob API.
-      let encoded = existing.data.content;
-      if (!encoded && existing.data.size > 0) {
-        const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
-        encoded = blob.data.content;
-      }
-      snapshots = checkedHistory(Buffer.from(encoded, 'base64').toString('utf8'), branch, historyFile);
-    } catch (e) {
-      if (!isNotFound(e)) throw e;
-    }
+    // A missing file is an empty history; a file that is not a history throws (readHistory).
+    snapshots = (await readHistory(octokit, branch, historyFile)) ?? [];
   }
 
   // A re-run of a default-branch run measures the same commit again (#75). Its snapshot replaces
