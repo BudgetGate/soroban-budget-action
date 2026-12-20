@@ -10,7 +10,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { coreArgs } from '../../src/core-args.ts';
+import { coreArgs, THRESHOLD_INPUTS } from '../../src/core-args.ts';
 import { CORE_RELEASES, coreAsset, verifyChecksum } from '../../src/core-release.ts';
 
 const ATTEMPTS = 3;
@@ -32,6 +32,10 @@ async function download(url) {
     if (attempt === ATTEMPTS) throw new NetworkError(`${url}: ${problem} (${ATTEMPTS} attempts)`);
     await sleep(attempt * 5_000);
   }
+}
+
+function thresholdFlags() {
+  return THRESHOLD_INPUTS.map((name) => `--${name}`).join(' ');
 }
 
 async function main() {
@@ -56,8 +60,11 @@ async function main() {
   const core = (args) => spawnSync(binary, args, { encoding: 'utf8', timeout: 60_000 });
 
   const baselinePath = join(dir, 'baseline.json');
-  const fixtureRun = { baselinePath, snapshotPath: 'new.json', fixturePath: 'fixture.json', rpcUrl: 'https://rpc.invalid', commitSha: 'abc', execute: true };
-  const compare = (snapshotPath, baseline = baselinePath) => coreArgs({ ...fixtureRun, baselinePath: baseline, snapshotPath, fixturePath: '' });
+  // Every threshold input set, so core is shown to accept each flag and the value after it.
+  const thresholds = THRESHOLD_INPUTS.map((name) => [name, '20']);
+  const fixtureRun = { baselinePath, snapshotPath: 'new.json', fixturePath: 'fixture.json', rpcUrl: 'https://rpc.invalid', commitSha: 'abc', execute: true, thresholds, failOnCapWarning: true };
+  // The exit-code checks below compare with core's default thresholds.
+  const compare = (snapshotPath, baseline = baselinePath) => coreArgs({ ...fixtureRun, baselinePath: baseline, snapshotPath, fixturePath: '', thresholds: [], failOnCapWarning: false });
 
   // Core parses its whole command line before --version, which then prints and exits 0 without
   // reading a file or the network. An unknown flag, or one that no longer takes a value, does not
@@ -66,7 +73,7 @@ async function main() {
     const result = core([...args, '--version']);
     return { result, ok: result.status === 0 && result.stdout.startsWith('budget-core ') };
   };
-  const commands = [coreArgs(fixtureRun), compare('new.json')];
+  const commands = [coreArgs(fixtureRun), compare('new.json'), coreArgs({ ...fixtureRun, fixturePath: '' })];
   for (const args of commands) {
     const { result, ok } = accepts(args);
     check(`core accepts ${args.filter((a) => a.startsWith('--')).join(' ')}`, ok, result);
@@ -75,7 +82,9 @@ async function main() {
   check('core rejects an unknown flag, so the checks above can fail', !unknown.ok, unknown.result);
 
   // A flag added to coreArgs must also be passed by the commands above.
-  const untested = [...new Set(coreArgs.toString().match(/--[a-z][a-z-]*/g))].filter((flag) => !commands.flat().includes(flag));
+  // Threshold flags are built from THRESHOLD_INPUTS, so they are not literals in coreArgs.
+  const passable = [...(coreArgs.toString() + thresholdFlags()).matchAll(/--[a-z][a-z-]*/g)].map((m) => m[0]);
+  const untested = [...new Set(passable)].filter((flag) => !commands.flat().includes(flag));
   if (untested.length > 0) failures.push(`coreArgs can pass ${untested.join(', ')}, which this script does not check`);
 
   const snapshot = (name, cpu) => {
@@ -90,6 +99,8 @@ async function main() {
   const exits = [
     ['nothing changed', 0, compare(snapshot('same.json', 1_000_000))],
     ['a cost doubled', 1, compare(snapshot('doubled.json', 2_000_000))],
+    // The value of a threshold input reaches core: +100% is within --max-delta-pct 150.
+    ['a cost doubled within max-delta-pct 150', 0, coreArgs({ ...fixtureRun, baselinePath, snapshotPath: join(dir, 'doubled.json'), fixturePath: '', thresholds: [['max-delta-pct', '150']], failOnCapWarning: false })],
     ['the baseline is missing', 2, compare(join(dir, 'same.json'), join(dir, 'missing.json'))],
   ];
   for (const [name, want, args] of exits) {

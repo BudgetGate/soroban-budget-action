@@ -4,6 +4,13 @@ name: Release
 # committed dist/ is a fresh build of src/ (the code users run), and that the tests pass, then
 # publishes a GitHub release with generated notes. No moving major tag (v0) is created or moved.
 # A pull request that changes this file runs the checks without publishing.
+#
+# Before publishing, the tagged commit must also pass the registry signature check, the runtime
+# dependency audit (`npm audit --omit=dev`: any advisory in a package bundled into dist/ blocks the
+# release) and the malware scan. An advisory is fixed by bumping the dependency (as Dependabot's
+# runtime PRs do) and rebuilding dist/, never by a lower --audit-level, an allowlist or
+# continue-on-error. If npm audit itself fails (the registry is down), the release fails too: a
+# release gate that cannot check must not pass.
 on:
   push:
     tags: [ "v*" ]
@@ -33,6 +40,14 @@ jobs:
       run: node .github/scripts/check_changelog.mjs
 
     - run: npm ci
+
+    # The same checks as the Audit workflow, which only runs weekly and on pull requests.
+    - name: Registry signatures and provenance
+      run: npm audit signatures
+
+    - name: Runtime dependencies (bundled into dist/)
+      run: npm audit --omit=dev
+
     - run: npm run build
 
     - name: Committed dist/ is a fresh build
@@ -45,9 +60,13 @@ jobs:
 
     - run: npm test
 
+  # The tagged commit's files and downloaded dependencies, scanned before anything is published.
+  malware-scan:
+    uses: ./.github/workflows/malware-scan.yml
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: check
+    needs: [check, malware-scan]
     runs-on: ubuntu-latest
     permissions:
       contents: write
