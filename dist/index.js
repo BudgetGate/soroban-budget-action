@@ -49705,6 +49705,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.HISTORY_LIMIT = exports.HISTORY_FILE = exports.TREND_FILE = exports.BADGE_FILE = void 0;
 exports.appendToHistory = appendToHistory;
+exports.canWriteHistory = canWriteHistory;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
 const fs = __importStar(__nccwpck_require__(79896));
@@ -49791,7 +49792,12 @@ async function writeHistory(token, branch, snapshot, options = {}) {
                 throw e;
         }
     }
-    snapshots = [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
+    // A re-run of a default-branch run measures the same commit again (#75). Its snapshot replaces
+    // the trailing entry for that commit, so one commit is never charted twice. Only the last entry is
+    // compared, and a snapshot without a commit (--new mode, schema 1.0) is always appended.
+    const sha = commitShaOf(snapshot);
+    const replaces = sha !== '' && snapshots.length > 0 && commitShaOf(snapshots[snapshots.length - 1]) === sha;
+    snapshots = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot].slice(-exports.HISTORY_LIMIT);
     const treeEntries = [
         { path: exports.HISTORY_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify({ snapshots }, null, 2)}\n` },
     ];
@@ -49816,7 +49822,9 @@ async function writeHistory(token, branch, snapshot, options = {}) {
     });
     if (branchExists) {
         await octokit.rest.git.updateRef({ owner, repo, ref: `heads/${branch}`, sha: commit.data.sha, force: false });
-        core.info(`Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
+        core.info(replaces
+            ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${exports.HISTORY_FILE} on ${branch}, measured again by a re-run (${snapshots.length} snapshots).`
+            : `Added the snapshot to ${exports.HISTORY_FILE} on ${branch} (${snapshots.length} snapshots).`);
         if (writeBadge)
             core.info(`Updated ${exports.BADGE_FILE} on ${branch}.`);
         if (options.trend)
@@ -49825,6 +49833,26 @@ async function writeHistory(token, branch, snapshot, options = {}) {
     else {
         await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: commit.data.sha });
         core.info(`Created branch ${branch} with ${exports.HISTORY_FILE} (${snapshots.length} snapshot).`);
+    }
+}
+// commitShaOf reads a snapshot's top-level commit_sha, or '' when it has none.
+function commitShaOf(snapshot) {
+    const sha = typeof snapshot === 'object' && snapshot !== null ? snapshot.commit_sha : undefined;
+    return typeof sha === 'string' ? sha : '';
+}
+// canWriteHistory asks the repository API whether the token can push (#74). It returns undefined
+// when that cannot be told: no permissions in the answer, or the request failed. It never throws.
+async function canWriteHistory(token) {
+    try {
+        const octokit = github.getOctokit(token);
+        const { data } = await octokit.rest.repos.get(github.context.repo);
+        const push = data.permissions?.push;
+        return typeof push === 'boolean' ? push : undefined;
+    }
+    catch (e) {
+        const status = typeof e === 'object' && e !== null ? e.status : undefined;
+        core.info(`Could not check whether the token can write ${exports.HISTORY_FILE}${status ? ` (HTTP ${status})` : ''}; the write is tried as usual.`);
+        return undefined;
     }
 }
 
@@ -50220,6 +50248,15 @@ async function run() {
             await (0, comment_1.upsertReportComment)(token, report, commentId, prNumber);
             core.info(`Posted report from ${reportPath} to pull request #${prNumber}.`);
             return;
+        }
+        // Warn before measuring when the history write is bound to fail (#74). Only checked when the
+        // history would be written, so the common case makes no extra API call.
+        // The write is still tried: the probe is not verified for every token type, and the write's
+        // own warning stays the safety net.
+        if (historyBranch && token && isDefaultBranchPush()) {
+            if ((await (0, history_1.canWriteHistory)(token)) === false) {
+                core.warning(`history-branch is set to ${historyBranch}, but the token cannot write to this repository, so ${history_1.HISTORY_FILE} will not be updated. Grant it in the workflow: permissions: contents: write`);
+            }
         }
         // Default binary-version comes from action.yml (0.2.8, the tested core).
         // Download binary if version is specified

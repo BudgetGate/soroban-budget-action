@@ -9,7 +9,7 @@ import { formatMessage, resolveLanguage } from './i18n';
 import { rejectPullRequestFile } from './committed-files';
 import { coreArgs } from './core-args';
 import { downloadCore } from './core-binary';
-import { appendToHistory, HISTORY_FILE } from './history';
+import { appendToHistory, canWriteHistory, HISTORY_FILE } from './history';
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -224,6 +224,16 @@ export async function run(): Promise<void> {
       await upsertReportComment(token, report, commentId, prNumber);
       core.info(`Posted report from ${reportPath} to pull request #${prNumber}.`);
       return;
+    }
+
+    // Warn before measuring when the history write is bound to fail (#74). Only checked when the
+    // history would be written, so the common case makes no extra API call.
+    // The write is still tried: the probe is not verified for every token type, and the write's
+    // own warning stays the safety net.
+    if (historyBranch && token && isDefaultBranchPush()) {
+      if ((await canWriteHistory(token)) === false) {
+        core.warning(`history-branch is set to ${historyBranch}, but the token cannot write to this repository, so ${HISTORY_FILE} will not be updated. Grant it in the workflow: permissions: contents: write`);
+      }
     }
 
     // Default binary-version comes from action.yml (0.2.8, the tested core).
