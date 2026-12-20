@@ -12,6 +12,9 @@ import { coreArgs, THRESHOLD_INPUTS } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, canWriteHistory, HISTORY_FILE, parseHistoryLimit, validateHistoryFile } from './history';
 import { checkSnapshotFile, countFunctions, FEWER_FUNCTIONS_SHARE } from './snapshot';
+import { reportDir, writeReportFile as writeReportOutput } from './report-file';
+import { loadText, noMentions, renderText, RunResult, withText } from './comment-text';
+import { Feature, forkPullRequest, requiredPermissions, warnPermission } from './permissions';
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -130,6 +133,15 @@ export function validateInputs(inputs: InputsToValidate): void {
 
 function isFile(file: string): boolean {
   return fs.existsSync(file) && fs.statSync(file).isFile();
+}
+
+// parseFailOnRegression reads fail-on-regression strictly, like execute: true (the default when
+// empty) or false. A typo must not quietly stop the check from blocking a merge.
+export function parseFailOnRegression(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  if (v === '' || v === 'true') return true;
+  if (v === 'false') return false;
+  throw new Error(`fail-on-regression must be true or false, not ${JSON.stringify(value)}`);
 }
 
 function writeReportFile(reportPath: string, report: string): void {
@@ -424,6 +436,29 @@ export async function run(): Promise<void> {
     }
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
+    const reportFolder = reportDir(core.getInput('report-dir'));
+    // Read before the working directory changes, as paths are from the checkout.
+    const headerText = await loadText(token, 'comment-header');
+    const footerText = await loadText(token, 'comment-footer');
+    const teamText = (body: string, result: RunResult) => {
+      const { serverUrl, repo, runId } = github.context;
+      const context = { result, commit: github.context.sha || 'unknown', runUrl: `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}` };
+      return withText(body, renderText(headerText, context, 'comment-header'), renderText(footerText, context, 'comment-footer'));
+    };
+    // Which permissions the features that are on need, worked out once so that a missing one is
+    // explained with the complete list instead of one error after another (#123).
+    const features: Feature[] = ['baseline'];
+    if (commentMode !== 'never') features.push('comment');
+    if (regressionLabel) features.push('label');
+    if (checkName) features.push('check');
+    if (issueOnRegression) features.push('issue');
+    if (historyBranch) features.push('history');
+    core.info(`The features that are on need these token permissions: ${requiredPermissions(features).join(', ')}.`);
+    const fork = forkPullRequest();
+    if (fork) {
+      core.info(`This pull request comes from ${fork}. GitHub gives its workflow a read-only token, so the Action does not try to comment, label or create a check run; the report is in the job summary.`);
+    }
     const thresholds: Array<[string, string]> = [];
     for (const name of THRESHOLD_INPUTS) {
       const value = core.getInput(name).trim();
@@ -533,7 +568,7 @@ export async function run(): Promise<void> {
 
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
-    if (github.context.payload.pull_request && commentMode === 'always') {
+    if (github.context.payload.pull_request && commentMode === 'always' && !fork) {
       await markCommentInProgress(token, { commitSha: github.context.sha, coreVersion }, commentId, language);
     }
 
@@ -605,13 +640,16 @@ export async function run(): Promise<void> {
       await failRun(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      const failedReport = failedRunComment(exitCode, details, commentId, language);
+      const failedReport = teamText(failedRunComment(exitCode, details, commentId, language), 'failed');
       await writeSummary(failedReport);
       writeReportFile(reportPath, failedReport);
-      try {
-        await upsertReportComment(token, boundCommentBody(failedReport, ''), commentId);
-      } catch (e) {
-        core.warning(`Could not update the PR comment: ${e}`);
+      writeReportOutput(reportFolder, failedReport);
+      if (!fork) {
+        try {
+          await upsertReportComment(token, boundCommentBody(failedReport, ''), commentId);
+        } catch (e) {
+          warnPermission(e, 'update the PR comment', 'comment', token, features);
+        }
       }
       return;
     }
@@ -680,7 +718,11 @@ export async function run(): Promise<void> {
           at: acceptedAt ? formatMessage(language, 'overrideAt', { when: acceptedAt }) : '',
         })
       : '';
-    const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? ''].filter(Boolean);
+    // Warn-only mode (#108): the report still shows the regression, and says why it does not block.
+    const warnOnlyNote = hasRegression && !acceptedOverride && !failOnRegression
+      ? `> **This ${execute ? 'failed check' : 'regression'} does not block the merge:** \`fail-on-regression\` is \`false\` in this workflow, so the step passes with a warning.`
+      : '';
+    const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', warnOnlyNote].filter(Boolean);
     const note = notes.length ? `${notes.join('\n\n')}\n\n` : '';
     // PR history (#119): read the previous comment's hidden data and append this run.
     let historySection = '';
@@ -725,14 +767,18 @@ export async function run(): Promise<void> {
     }
     const historyBlock = historySection ? `\n\n${historySection}\n${historyHidden}` : '';
     const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-    const report = `${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${output}${overrideNote}${historyBlock}\n\n${commentFooter(details, language)}`;
-    const { foldable, visibleNotes } = splitCoreOutput(output);
+    // Names in core's report come from the fixture, so they must not mention anybody (#120).
+    const teamResult: RunResult = hasRegression && !acceptedOverride ? 'failing' : 'passing';
+    // One footer, so the comment and the job summary show the same time.
+    const footer = commentFooter(details, language);
+    const report = teamText(`${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${noMentions(output)}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
+    const { foldable, visibleNotes } = splitCoreOutput(noMentions(output));
     const foldableLineCount = foldable ? foldable.split('\n').length : 0;
     const shouldCollapse =
       Boolean(foldable) &&
       (collapseMode === 'always' ||
         (collapseMode === 'auto' && !hasRegression && foldableLineCount > COLLAPSE_LINE_THRESHOLD));
-    let commentOutput = output;
+    let commentOutput = noMentions(output);
     if (shouldCollapse) {
       const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
       const foldSummaryLine = formatFoldSummary({
@@ -744,14 +790,15 @@ export async function run(): Promise<void> {
       const notesPrefix = visibleNotes ? `${visibleNotes}\n\n` : '';
       commentOutput = `${notesPrefix}${foldSummaryLine}\n\n<details>\n<summary>Full report (${foldableLineCount} lines)</summary>\n\n${foldable}\n\n</details>`;
     }
-    const commentReport = `${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${commentOutput}${overrideNote}${historyBlock}\n\n${commentFooter(details, language)}`;
+    const commentReport = teamText(`${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${commentOutput}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
 
       // The job summary shows the report on every run, including where a comment cannot be posted.
       await writeSummary(report);
       writeReportFile(reportPath, report);
+      writeReportOutput(reportFolder, report);
 
     // Optional Checks API report (#133).
-    if (checkName && token) {
+    if (checkName && token && !fork) {
       const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
       const hasBaseline = !baseline.note?.includes('No baseline found');
       const conclusion = !hasBaseline ? 'neutral' : (hasRegression ? 'failure' : 'success');
@@ -770,7 +817,7 @@ export async function run(): Promise<void> {
           },
         });
       } catch (e) {
-        core.warning(`Could not create check run ${checkName}: ${e}`);
+        warnPermission(e, `create check run ${checkName}`, 'check', token, features);
       }
     }
 
@@ -778,10 +825,9 @@ export async function run(): Promise<void> {
     if (github.context.payload.pull_request) {
       // A pull request from a fork gets a read-only token, so the comment fails there. That must
       // not fail the check: the result is decided by core's exit code below.
-      // The job summary above has the full report; the comment is cut to GitHub's limit (#64).
       // GitHub's comment limit applies to the comment only; the job summary keeps the full report (#64).
       const commentBody = boundCommentBody(commentReport, commentOutput, details);
-      let shouldComment = commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
+      let shouldComment = !fork && commentMode !== 'never' && (commentMode !== 'on-failure' || hasRegression);
       if (shouldComment && commentMode === 'on-change') {
         shouldComment = await reportChanged(token, commentBody, commentId);
       }
@@ -789,11 +835,11 @@ export async function run(): Promise<void> {
         try {
           await upsertReportComment(token, commentBody, commentId);
         } catch (e) {
-          core.warning(`Could not post the report as a PR comment (pull requests from forks get a read-only token); it is in the job summary. ${e}`);
+          warnPermission(e, 'post the report as a PR comment', 'comment', token, features);
         }
       }
       // Optional PR label on regression (#131).
-      if (regressionLabel && token) {
+      if (regressionLabel && token && !fork) {
         const pr = github.context.payload.pull_request;
         const octokit = github.getOctokit(token);
         try {
@@ -808,7 +854,7 @@ export async function run(): Promise<void> {
             await octokit.rest.issues.removeLabel({ owner: github.context.repo.owner, repo: github.context.repo.repo, issue_number: pr.number, name: regressionLabel }).catch(() => undefined);
           }
         } catch (e) {
-          core.warning(`Could not manage label ${regressionLabel}: ${e}`);
+          warnPermission(e, `manage label ${regressionLabel}`, 'label', token, features);
         }
       }
     } else {
@@ -827,7 +873,7 @@ export async function run(): Promise<void> {
             await octokit.rest.issues.create({ owner: github.context.repo.owner, repo: github.context.repo.repo, title: 'BudgetGate: regression on default branch', body });
           }
         } catch (e) {
-          core.warning(`Could not open regression issue: ${e}`);
+          warnPermission(e, 'open the regression issue', 'issue', token, features);
         }
       }
       // A bad baseline would affect every later pull request, so the snapshot is checked first
@@ -856,7 +902,7 @@ export async function run(): Promise<void> {
             const fileUrl = `${github.context.serverUrl}/${github.context.repo.owner}/${github.context.repo.repo}/blob/${historyBranch}/${historyFile}`;
             await core.summary?.addRaw?.(`History updated: [\`${historyFile}\`](${fileUrl}) on \`${historyBranch}\`\n`, true).write?.();
           } catch (e) {
-            core.warning(`Could not add the snapshot to ${historyFile} on ${historyBranch}: ${e}`);
+            warnPermission(e, `add the snapshot to ${historyFile} on ${historyBranch}`, 'history', token, features);
           }
         }
       }
@@ -879,7 +925,13 @@ export async function run(): Promise<void> {
       const msg = execute
         ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
         : 'Resource cost regression detected! Check the PR comment for details.';
-      await failRun(msg, annotationSummary, 'BudgetGate regression', fixturePath || undefined);
+      if (failOnRegression) {
+        await failRun(msg, annotationSummary, 'BudgetGate regression', fixturePath || undefined);
+      } else {
+        // Core's exit code still decided; only the step's outcome changes. regression_detected
+        // stays true, so a later step can still act on it.
+        core.warning(`${msg} Not failing the step, because fail-on-regression is false.`);
+      }
     }
 
   } catch (error) {

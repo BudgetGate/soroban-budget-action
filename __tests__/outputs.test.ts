@@ -13,7 +13,8 @@ describe('outputs', () => {
     if (snapshot !== null) fs.writeFileSync(snapshotOf(args), snapshot);
     return exitCode;
   };
-  const outputs = (): Record<string, string> => Object.fromEntries(mockSetOutput.mock.calls.map((c) => [c[0], c[1]]));
+  // report-path (#111) is a temporary file path, so these tests leave it out.
+  const outputs = (): Record<string, string> => Object.fromEntries(mockSetOutput.mock.calls.filter((c) => c[0] !== 'report-path').map((c) => [c[0], c[1]]));
 
   beforeEach(() => {
     fs.writeFileSync('base.json', '{"schema_version":"2.0","functions":[]}');
