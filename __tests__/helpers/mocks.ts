@@ -24,5 +24,6 @@ export const mockSaveCache = cache.saveCache as jest.Mock;
 
 export const mockCreateComment = jest.fn();
 export const mockUpdateComment = jest.fn();
+export const mockDeleteComment = jest.fn();
 export const mockListComments = jest.fn();
 export const mockPaginate = jest.fn();
