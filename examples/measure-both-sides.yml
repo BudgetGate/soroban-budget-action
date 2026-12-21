@@ -1,0 +1,105 @@
+name: Budget Gate (measure both sides)
+
+# Measures the base branch and the pull request in the same job (#211): check out both commits in
+# separate folders, build and deploy each side's contract code with budget/build-fixture.sh, then
+# compare the pull request's snapshot against the base snapshot. No cache and no committed
+# baseline are needed, so the first pull request in a repository already gets a comparison.
+#
+# Copy build-fixture.sh to budget/build-fixture.sh and set CONTRACTS and CALLS there. Each side
+# uses its own copy of the script, so a contract that exists on only one side appears as new or
+# removed instead of stopping the run. Pin Rust in rust-toolchain.toml; the workflow copies the
+# pull request's file to the base checkout so both sides compile with the same toolchain, and both
+# steps share the same network and core version.
+on:
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# One run per pull request: a newer push cancels the older run, so two runs cannot both post a
+# comment.
+concurrency:
+  group: budget-gate-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Both sides measure against the same network.
+env:
+  NETWORK: testnet
+  # RPC_URL: https://your-rpc.example # optional; the same value is used by both sides
+
+jobs:
+  budget-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr
+          persist-credentials: false
+
+      - name: Check out the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      # Both sides build with the same toolchain and targets, even if the pull request changed
+      # rust-toolchain.toml.
+      - name: Use the same Rust toolchain for both sides
+        run: |
+          if [ -f pr/rust-toolchain.toml ]; then
+            cp pr/rust-toolchain.toml base/rust-toolchain.toml
+          fi
+
+      - uses: stellar/stellar-cli@c0f4d0da891bbf214c08b8c5035ae6db80e9a3bd # v28.1.0
+        with:
+          version: 28.1.0
+
+      - name: Deploy the base contracts and write the base fixture
+        id: base-fixture
+        working-directory: base
+        run: |
+          if [ -f budget/build-fixture.sh ]; then
+            budget/build-fixture.sh
+            echo "has_fixture=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_fixture=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy the pull request contracts and write its fixture
+        working-directory: pr
+        run: budget/build-fixture.sh
+
+      # No baseline here: this run only measures the base commit and writes its snapshot. An
+      # empty baseline makes every base function new, so the step cannot fail on a regression.
+      - name: Measure the base branch
+        id: base
+        if: steps.base-fixture.outputs.has_fixture == 'true'
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          working-directory: base
+          fixture-path: budget/fixture.json
+          baseline-path: no-baseline.json
+          binary-version: '0.2.8'
+          comment: never
+
+      - name: Make the base snapshot the baseline
+        run: |
+          if [ "${{ steps.base-fixture.outputs.has_fixture }}" = "true" ]; then
+            cp "${{ steps.base.outputs.snapshot-path }}" "$RUNNER_TEMP/base-snapshot.json"
+          else
+            # The base branch has no build-fixture.sh yet (for example the first pull request):
+            # every pull request function is new.
+            echo '{"schema_version":"2.0","functions":[]}' > "$RUNNER_TEMP/base-snapshot.json"
+          fi
+
+      - name: Measure the pull request and compare it with the base branch
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          working-directory: pr
+          fixture-path: budget/fixture.json
+          baseline-path: ${{ runner.temp }}/base-snapshot.json
+          binary-version: '0.2.8'

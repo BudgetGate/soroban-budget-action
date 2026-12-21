@@ -112,6 +112,7 @@ jobs:
 - **Executing the calls (optional, core 0.2.6 or later):** set `execute: true` and give the step `BUDGET_GATE_SECRET_KEY`. With `examples/build-fixture.sh`, the run's throwaway key is passed on to later steps (masked), so on pull requests nothing else is needed; on pushes that use your own key, pass the secret to this step as `measure-contract-code.yml` shows. The report gets a table of each call's result, and the badge reads "Check Failed" instead of "Regression Detected" when the step fails.
 - **Accepting a regression (optional):** set `override-label: budget-approved`. A pull request carrying that label passes even with a regression; the comment and summary still show it and name who added the label and when. Only someone with write permission or above should add it (checked via `repos.getCollaboratorPermissionLevel`), and the `labeled` event re-runs the check.
 - **History for the dashboard (optional):** set `history-branch: budgetgate-history` and grant `contents: write`. Each default-branch push then appends its snapshot to `history.json` on that branch, creating the branch (with no shared history) on the first run and keeping the last 200 snapshots. Point the [dashboard](https://budgetgate-dashboard.vercel.app/) at `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/history.json`. Public repositories only: the dashboard reads the file without a token. A failure to write the history is a warning, not a failed step.
+- **History tags (optional):** on a tag push with `history-branch` set, the Action records the tag and its commit under `"tags"` in `history.json`, next to the snapshots list: `{"snapshots":[...],"tags":{"v1.4.0":{"commit":"<40-hex>","measured":true}}}`. `measured` is `true` when a snapshot in `snapshots` has that `commit_sha`; a tag on a commit that was never measured is stored with `"measured":false`. Pushing the same tag at another commit replaces its entry (a moved tag), and deleting the tag removes its entry. Readers that only read `snapshots` ignore `tags`. The tag write uses the same three-attempt conflict retry as snapshots, and a failure is a warning.
 - **Status badge (optional):** set `badge: true` with `history-branch`. It writes `badge.json` in the Shields.io endpoint format, so the README can show `![Budget Gate](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/badge.json)`. The history, badge and trend files are written in one commit, with the same retry on conflicts as `history.json`.
 - **Trend chart (optional):** set `trend-chart: true` with `history-branch`. It writes `trend.svg` with the CPU instructions of each function over the last measurements, readable in light and dark mode; gaps where a function was absent stay gaps. Embed it with `![Budget Gate trend](https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/trend.svg)`.
 - **Build provenance verification (optional):** set `verify-attestation: true` with `binary-version`. Before the binary runs, the Action runs `gh attestation verify` against the `BudgetGate/soroban-budget-core` repository to check which workflow built the downloaded or cached file. The checksum proves the file matches the release's `SHA256SUMS`; the attestation proves the release workflow produced it. The GitHub CLI is present on GitHub-hosted runners. A failed verification, a release without an attestation, or a runner without `gh` stops the run with an error instead of skipping the check. The token is passed to `gh` through its environment, never on the command line or in the log.
@@ -130,61 +131,65 @@ jobs:
 
 ## Inputs
 
+The table between the markers is generated from `action.yml` by `node .github/scripts/docs_tables.mjs --write README.md`; CI fails when it differs. Longer explanations stay in the sections around it.
+
+<!-- inputs-table:start -->
 | Input | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `github-token` | No | `${{ github.token }}` | Token used to post the PR comment. |
-| `fixture-path` | No | — | Fixture to simulate with `simulateTransaction`. The measured snapshot becomes the comparison. |
-| `rpc-url` | No | core's default (testnet) | Soroban RPC endpoint, used with `fixture-path`. If it contains an API key, pass it from a secret. The value is masked in the log either way. |
-| `new-path` | No | `new.json` | An existing snapshot to compare, used when `fixture-path` is not set. On a pull request it must not be committed. |
-| `baseline-path` | No | `baseline.json` | Baseline snapshot file. When it does not exist, the cached baseline is used. On a pull request a committed file is read from the base commit. |
-| `binary-version` | No | `0.2.8` | Core release to download, for example `0.2.8`; set it to `''` to use `binary-path` instead. Linux, macOS and Windows runners on x64 or arm64 with core releases after v0.2.1; Linux x64 only with v0.2.1 and earlier. |
-| `binary-path` | No | `./budget-core` | Path to a `budget-core` binary. Wins over `binary-version`. On a pull request it must not be committed. |
-| `execute` | No | `false` | `true` runs core with `--execute`: after measuring, core submits each fixture call and the step fails when one fails on the network (a call that simulates but fails when it runs). Needs core 0.2.6 or later, `fixture-path`, and the source account's secret key in `BUDGET_GATE_SECRET_KEY`. Changes ledger state, so use it with contracts deployed for the run. Any value other than `true` or `false` fails the step. |
-| `fail-on-regression` | No | `true` | `false` reports a regression as a warning and lets the step pass: the comment says the regression does not block the merge, and the summary and `regression_detected` still show it. A run that could not compare (core exit `2`, a download error, …) still fails. With `execute`, core exits `1` both for a regression and for a call that failed on the network, so both become warnings. Any value other than `true` or `false` fails the step. |
-| `report-dir` | No | — (the runner's temporary folder) | Folder for the file in the `report-path` output. A relative path is resolved from the checkout. A folder inside the checkout is refused, so the report cannot be committed by accident. |
-| `comment-header` | No | — | Your own Markdown above the report, in the comment, the job summary and the report file. See [Adding your own text to the comment](#adding-your-own-text-to-the-comment). |
-| `comment-header-file` | No | — | A file in the repository with the `comment-header` text. On a pull request it is read from the base commit, so a pull request cannot change its own message. Set the inline input or the file, not both. |
-| `comment-footer` | No | — | Your own Markdown below the report, above the "Generated by BudgetGate" line. Same placeholders and sections as `comment-header`. |
-| `comment-footer-file` | No | — | A file in the repository with the `comment-footer` text, read like `comment-header-file`. |
-| `stale-fixture-note` | No | `true` | On a pull request that changes `.rs` files while the committed `fixture-path` is unchanged, the report notes that the new code was probably not measured, with a link to measuring each commit's code. A fixture written during the job (not tracked by git) never causes the note. If the changed files cannot be listed, the check is skipped with a log line. The result never changes. `false` turns it off. |
-| `benchmark-path` | No | — (off) | Writes the measurements to this file for benchmark tracking tools: a JSON list with one `{ "name": "<function> - <metric>", "unit": ..., "value": ... }` for each function and metric (CPU instructions, memory, read and write bytes, read and write entries), where smaller is better. A value core did not report is left out, never written as zero. Written when core exits `0` or `1`; the snapshot itself does not change. See [`examples/benchmark-tracking.yml`](examples/benchmark-tracking.yml) for github-action-benchmark (`tool: customSmallerIsBetter`). |
-| `part-name` | No | — | Makes this job one part of a combined report: the step writes a part file (output `part-path`) with its result and report instead of commenting. See [One comment for several jobs](#one-comment-for-several-jobs). |
-| `combine-parts` | No | — | A folder with the part files of several jobs. The step runs no core and writes one comment and one job summary. |
-| `expected-parts` | No | — | With `combine-parts`: comma-separated part names that must be there. A part without a file is shown as missing. |
-| `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
-| `working-directory` | No | — | Directory to run the Action in. Relative paths in the other inputs are resolved against it. |
-| `save-on` | No | `push` | Comma-separated events that may save a baseline: `push`, `schedule`, `workflow_dispatch`. |
-| `baseline-branches` | No | — (the default branch) | Comma-separated branch names or glob patterns that save and use baselines. |
-| `baseline-release` | No | — | Release tag, or `latest`, whose snapshot asset is used as the baseline on pull requests. |
-| `override-label` | No | — (off) | Label that accepts a regression on a pull request, e.g. `budget-approved`, when it was added by someone with write access. |
-| `comment` | No | `always` | When to post the PR comment: `always`, `on-failure`, `on-change` or `never`. |
-| `regression-label` | No | — (off) | Label added to a pull request on a regression and removed when it passes. |
-| `issue-on-regression` | No | `false` | `true` opens or updates an issue on a regression during a default-branch push. |
-| `check-name` | No | — (off) | Name of a check run to create on the measured commit with the report. |
-| `status-badge` | No | `false` | `true` adds an `img.shields.io` badge of the result under the report's title, with the result as its alt text. By default the report loads nothing from another site: the result is the first line of the comment, in words with a symbol (✅ Passing, ❌ Regression detected, ❌ Check failed with `execute`, ⚠️ Run failed, ⏭️ Skipped), in the report's `language`, so it also shows in email notifications and to screen readers. Any value other than `true` or `false` fails the step. |
-| `require-baseline` | No | `false` | `true` fails the step (`result` `error`) when there is no real baseline to compare against (`baseline-source` `none` or `unusable`), after the report is posted, so a protected branch cannot pass without a comparison. Any value other than `true` or `false` fails the step. |
-| `max-delta-pct` | No | — (core's default, 10) | Passed to core as `--max-delta-pct`: the largest increase of any metric, in percent, that is not a regression. `0` turns it off. |
-| `cap-warning-pct` | No | — (core's default, 80) | Passed to core as `--cap-warning-pct`: the share of a network limit, in percent, at which core warns. `0` turns it off. |
-| `fail-on-cap-warning` | No | — (off) | `true` passes `--fail-on-cap-warning`, so a cap warning fails the step like a regression. |
-| `max-cpu-increase` | No | — (off) | Passed to core as `--max-cpu-increase`: the largest absolute increase in CPU instructions that is not a regression. |
-| `max-read-bytes-increase` | No | — (off) | Passed to core as `--max-read-bytes-increase`. |
-| `max-write-bytes-increase` | No | — (off) | Passed to core as `--max-write-bytes-increase`. |
-| `max-read-entries-increase` | No | — (off) | Passed to core as `--max-read-entries-increase`. |
-| `max-write-entries-increase` | No | — (off) | Passed to core as `--max-write-entries-increase`. |
-| `history-limit` | No | `200` | Maximum number of snapshots to keep in `history.json` (whole number from `1` to `2000`). Lowering it trims older snapshots on the next write and logs how many were dropped. Roughly 200 snapshots of a 20-function contract are ~1 MB. |
-| `history-file` | No | `history.json` | Path of the history file on `history-branch`, such as `contracts/token/history.json`, to keep one history per contract. Relative, with `/` between folders. |
-| `allow-unsafe-event` | No | `false` | `true` confirms a `pull_request_target` or `workflow_run` setup is safe: it silences the warning and allows `execute: true` there. |
-| `skip` | No | `false` | `true` ends the step early without measuring or saving a baseline, and marks the summary and an existing PR comment as skipped. |
-| `language` | No | `en` | Language of the Action's own report text: `en` or `es`. |
-| `annotations` | No | `true` | `true` emits at most one workflow error annotation on regression (attached to a committed `fixture-path` so it appears in the PR Files tab, or without a file when generated or in `new-path` mode) or on failure (without core's stderr). Set `false` to disable. |
-| `collapse-report` | No | `auto` | When to fold the report table in the PR comment: `auto` (folds passing reports over 30 lines while keeping status, summary and notes above the fold; failing reports stay open), `always`, or `never`. The job summary is never folded. |
-| `comment-id` | No | — | Identity for the PR comment, so separate measurements on one pull request keep separate comments (letters, digits, `.`, `_` or `-`). |
-| `post-comment` | No | `false` | Post a ready report from `report-path` instead of measuring, for `workflow_run` posting on fork pull requests. |
-| `report-path` | No | — | Path to write the report file when measuring (for fork workflows), or to read and post when `post-comment` is `true`. |
-| `pr-number` | No | — | Pull request number the report belongs to; validated against the workflow run when posting. |
-| `badge` | No | `false` | `true` also writes `badge.json` (Shields.io endpoint format) on the history branch from the latest default-branch run; needs `history-branch`. |
-| `trend-chart` | No | `false` | `true` also writes `trend.svg` (CPU per function over the last measurements) on the history branch; needs `history-branch`. |
-| `verify-attestation` | No | `false` | `true` verifies the downloaded core binary's build provenance with the GitHub CLI before running it; needs `binary-version`. |
+| `github-token` | No | `${{ github.token }}` | GitHub token for posting PR comments |
+| `baseline-path` | No | `baseline.json` | Path to the baseline snapshot JSON; on a pull request a committed file is read from the base commit |
+| `new-path` | No | — | Path to an existing snapshot to compare when fixture-path is not set (defaults to new.json); on a pull request it must not be committed |
+| `fixture-path` | No | — | Path to a fixture of contract calls to simulate; the measured snapshot is compared against the baseline |
+| `rpc-url` | No | — | Soroban RPC URL used with fixture-path (core defaults to testnet); pass it from a secret if it contains a key; masked in the log |
+| `binary-path` | No | — | Path to a budget-core binary (defaults to ./budget-core); wins over binary-version; on a pull request it must not be committed |
+| `binary-version` | No | `0.2.8` | soroban-budget-core release to download, e.g. 0.2.8; picks the runner's binary (Linux, macOS or Windows, x64 or arm64; core v0.2.1 and earlier only ship Linux x64) and checks it against the release SHA256SUMS. Use "latest" to resolve the newest release through the GitHub API (authenticated via github-token). Defaults to the tested 0.2.8. |
+| `execute` | No | `false` | true to have core submit each fixture call after measuring it and fail when one fails on the network (needs core 0.2.6 or later, fixture-path and the source account's secret key in the BUDGET_GATE_SECRET_KEY environment variable). Changes ledger state: use it with contracts deployed for the run |
+| `fail-on-regression` | No | `true` | true (default) fails the step on a regression; false reports it as a warning and passes, while the comment, summary and regression_detected still say so. A run that cannot compare always fails. Only true or false |
+| `stale-fixture-note` | No | `true` | On a pull request that changes Rust files while a committed fixture-path is unchanged, add a note that the new code was probably not measured. false turns it off. The result never changes |
+| `benchmark-path` | No | — | Write the measurements to this file as a JSON list of {name, unit, value}, smaller is better (the customSmallerIsBetter format of github-action-benchmark). Values core did not report are left out. Off when empty |
+| `part-name` | No | — | Name of this job in a combined report: instead of commenting, write a part file (output part-path) for a later job with combine-parts. Letters, digits, ".", "_" and "-" |
+| `combine-parts` | No | — | Folder with the part files of several jobs (downloaded artifacts). The step runs no core and writes one comment and one summary; it fails when a part regressed, failed or is missing |
+| `expected-parts` | No | — | With combine-parts: comma-separated part names that must be there; one without a file is shown as missing |
+| `report-dir` | No | — | Folder for the report file given in the report-path output. Default: the runner temporary folder. Must be outside the checkout |
+| `comment-header` | No | — | Markdown placed above the report in the comment and job summary. Placeholders: {{result}}, {{commit}}, {{run_url}}, {{pr_number}}, {{repository}}; sections {{#passing}}, {{#failing}}, {{#failed}} |
+| `comment-header-file` | No | — | A file in the repository with the comment-header text. On a pull request it is read from the base commit |
+| `comment-footer` | No | — | Markdown placed below the report, above the Generated by BudgetGate line. Same placeholders and sections as comment-header |
+| `comment-footer-file` | No | — | A file in the repository with the comment-footer text. On a pull request it is read from the base commit |
+| `history-branch` | No | — | Branch to keep history JSON files on (e.g. budgetgate-history). Each default-branch push appends its snapshot; needs contents: write. When the cache has no baseline, a pull request compares against the base commit's snapshot there, else the newest. Off when empty |
+| `history-file` | No | `history.json` | Path of the history JSON file on history-branch (e.g. contracts/token/history.json). Defaults to history.json |
+| `history-limit` | No | `200` | Maximum number of snapshots to keep in history.json (whole number from 1 to 2000, default 200) |
+| `comment-id` | No | — | Identity for the PR comment, so separate measurements on one pull request keep separate comments (letters, digits, ., _ or -) |
+| `post-comment` | No | `false` | Post a ready report from report-path instead of measuring (for workflow_run posting on fork pull requests) |
+| `report-path` | No | — | Path to write the report file when measuring (for fork workflows), or to read and post when post-comment is true |
+| `pr-number` | No | — | Pull request number the report belongs to; validated against the workflow run when posting |
+| `badge` | No | `false` | true to also write badge.json (Shields.io endpoint format) on the history branch from the latest default-branch run |
+| `trend-chart` | No | `false` | true to also write trend.svg (CPU per function over the last measurements) on the history branch |
+| `verify-attestation` | No | `false` | true to verify the downloaded core binary's build provenance with the GitHub CLI before running it |
+| `working-directory` | No | — | Directory to run the action in; relative paths in other inputs are resolved against it |
+| `save-on` | No | `push` | Comma-separated events that may save a baseline: push, schedule, workflow_dispatch (default push) |
+| `baseline-branches` | No | — | Comma-separated branch names or glob patterns that save and use baselines (default: the default branch only) |
+| `baseline-release` | No | — | Release tag, or "latest", whose snapshot asset is used as the baseline on pull requests |
+| `override-label` | No | — | Label that accepts a regression on a pull request (e.g. budget-approved) |
+| `comment` | No | `always` | When to post the PR comment: always, on-failure, on-change or never (default always) |
+| `regression-label` | No | — | Label added to a pull request on a regression and removed when it passes. Off when empty |
+| `issue-on-regression` | No | `false` | true to open or update an issue on a regression during a default-branch push |
+| `check-name` | No | — | Name of a check run to create on the measured commit with the report. Off when empty |
+| `status-badge` | No | `false` | true to add an img.shields.io badge under the result line; by default the report loads nothing from another site. Only true or false |
+| `require-baseline` | No | `false` | true to fail the step when there is no real baseline to compare against (baseline-source none or unusable), after the report is posted; for protected branches. Only true or false |
+| `allow-unsafe-event` | No | `false` | true to silence the warning and allow execute: true when running on pull_request_target or workflow_run |
+| `skip` | No | `false` | true to skip measurement early, mark the summary and any existing PR comment as skipped, and save no baseline |
+| `language` | No | `en` | Language for the Action report text (en, es). Defaults to en |
+| `max-delta-pct` | No | — | Passed to core as --max-delta-pct: the largest increase, in percent, of any metric before it is a regression (core defaults to 10; 0 turns it off). Empty uses core's default |
+| `cap-warning-pct` | No | — | Passed to core as --cap-warning-pct: the share of a network limit, in percent, at which core warns (core defaults to 80; 0 turns it off). Empty uses core's default |
+| `fail-on-cap-warning` | No | — | true passes --fail-on-cap-warning to core, so a cap warning fails the step like a regression. Empty or false passes nothing |
+| `max-cpu-increase` | No | — | Passed to core as --max-cpu-increase: the largest absolute increase in CPU instructions before it is a regression (core defaults to 0, off). Empty uses core's default |
+| `max-read-bytes-increase` | No | — | Passed to core as --max-read-bytes-increase: the largest absolute increase in read bytes before it is a regression (core defaults to 0, off). Empty uses core's default |
+| `max-write-bytes-increase` | No | — | Passed to core as --max-write-bytes-increase: the largest absolute increase in write bytes before it is a regression (core defaults to 0, off). Empty uses core's default |
+| `max-read-entries-increase` | No | — | Passed to core as --max-read-entries-increase: the largest absolute increase in read entries before it is a regression (core defaults to 0, off). Empty uses core's default |
+| `max-write-entries-increase` | No | — | Passed to core as --max-write-entries-increase: the largest absolute increase in write entries before it is a regression (core defaults to 0, off). Empty uses core's default |
+| `annotations` | No | `true` | true to emit at most one workflow annotation (attached to a committed fixture-path on regression, or without a file on failure / generated fixtures), false to disable annotations (default true) |
+| `collapse-report` | No | `auto` | When to fold the report table in the PR comment: auto (folds passing reports over 30 lines), always or never (default auto) |
+<!-- inputs-table:end -->
 
 **Thresholds.** The threshold inputs are passed to core as the flags of the same name, in both modes (`fixture-path` and `new-path`). One left empty passes nothing, so core's own default applies ([core reference](https://budgetgate.github.io/docs/core/api-reference)). Core checks the values: one it rejects fails the step as a failed run. The PR comment lists the thresholds a workflow set, above the report. For example, to allow a 15% increase and fail before a function reaches half of a network limit:
 
@@ -202,24 +207,26 @@ Inputs are checked before anything is downloaded or run. `binary-version` must b
 
 ## Outputs
 
+<!-- outputs-table:start -->
 | Output | Description |
 |--------|-------------|
-| `regression_detected` | `"true"` when core exited `1` (a regression, or with `execute` a call that failed on the network; the report says which), otherwise `"false"`. Also `"false"` when core failed: use `result` to tell the two apart. |
-| `result` | `pass`, `regression`, `skipped` or `error`: what decided the step. Set on every run, including invalid inputs and core failures. `regression` means core exited `1`: with `execute`, a call that failed on the network gives the same exit code, so the report says which. |
-| `functions_measured` | Number of functions in the snapshot core compared, for example `"3"`. Empty when core failed before writing it. |
-| `baseline_found` | `"false"` when no baseline was found and everything was compared against an empty one (every function is new), otherwise `"true"`. Empty when the run failed before looking. |
-| `regression_accepted` | `"true"` when a regression was accepted with `override-label`; `result` is then `pass`. |
-| `report-path` | Path of a Markdown file with the same report as the job summary. When core could not compare, it holds the failed-run note, never core's error output (it can contain the RPC URL). The file is UTF-8, has `\n` line endings and ends with one newline. It is in the runner's temporary folder (or `report-dir`), outside the checkout, so it cannot be committed by accident. Each step gets its own file name. Empty when the Action stopped before core ran. |
-| `part-path` | With `part-name`: the part file to upload as an artifact for the combining job. |
-| `benchmark-path` | Absolute path of the file written for `benchmark-path`. Empty when the input is off, when core could not compare, or when the snapshot could not be read (a warning). |
-| `baseline-source` | Where the baseline came from: `file` (`baseline-path` as it is), `base-commit` (a committed `baseline-path`, read from the pull request's base commit), `release` (`baseline-release`), `cache` (cached for the base commit), `cache-other-commit` (the newest cached baseline of another commit; deltas include changes between the two), `history` (a snapshot from `history-file` on `history-branch`, after the cache had none), `none` (no baseline: every function is new) or `unusable` (one was found, but its `schema_version` is not `1.0` or `2.0`: every function is new). The report's note says the same. `baseline_found` is `"false"` exactly when this is `none` or `unusable`. Empty when the run failed before looking. |
-| `baseline-commit` | The commit the baseline was measured at: the `commit_sha` it records, else the commit in its cache key or history entry. Empty when unknown. |
-| `baseline-generated-at` | When the baseline was measured (its `generated_at`). Empty when it does not record a time. |
-| `baseline-age-days` | Whole days since `baseline-generated-at`. Empty when that is empty. |
-| `snapshot-path` | Absolute path of the snapshot that was compared: `.budgetgate/snapshot-<scope>.json` measured from `fixture-path`, or the `new-path` file. Set as soon as core finishes, on a pass and on a regression, before the comment and the baseline are written, so a later failure leaves it set. Empty when core failed. Its number of functions is `functions_measured`. |
-| `snapshot-commit` | The `commit_sha` that snapshot records. Empty when it has none or core failed. |
-| `snapshot-network` | The `network` that snapshot records. Empty when it has none or core failed. |
-| `snapshot-schema-version` | The `schema_version` of that snapshot. Empty when core failed. |
+| `regression_detected` | Boolean string true if core exited 1 and no override-label accepted it: a regression or, with execute, a call that failed on the network. false on every other run, including a run that failed before core reported |
+| `result` | pass, regression, skipped or error: what decided the step. Set on every run, including invalid inputs; skipped when skip is true. With execute, regression also covers a call that failed on the network |
+| `functions_measured` | Number of functions in the compared snapshot; empty when core failed before writing it |
+| `baseline_found` | Boolean string false when no baseline was found and every function was compared against an empty one; empty when the run failed before looking |
+| `regression_accepted` | Boolean string true when a regression was accepted with override-label (result is then pass) |
+| `report-path` | Path of a UTF-8 Markdown file with the same report as the job summary (the failed-run note when core could not compare). Empty when no report was made |
+| `part-path` | With part-name: the part file to upload as an artifact for the combining job |
+| `benchmark-path` | Absolute path of the file benchmark-path wrote; empty when the input is off or core could not compare |
+| `baseline-source` | Where the baseline came from: file, base-commit, release, cache, cache-other-commit, history, none (no baseline: every function is new) or unusable (one was found but its schema_version is not supported: every function is new). Empty when the run failed before looking |
+| `baseline-commit` | Commit the baseline was measured at: its recorded commit_sha, else the commit in its cache key or history entry; empty when unknown |
+| `baseline-generated-at` | When the baseline was measured (its generated_at, RFC 3339); empty when it does not record one |
+| `baseline-age-days` | Whole days since baseline-generated-at; empty when that is empty |
+| `snapshot-path` | Absolute path of the snapshot that was compared (.budgetgate/snapshot-<scope>.json measured from fixture-path, or new-path); empty when core failed. functions_measured is its number of functions |
+| `snapshot-commit` | commit_sha recorded in that snapshot; empty when it has none or core failed |
+| `snapshot-network` | network recorded in that snapshot (testnet, mainnet, futurenet or a passphrase); empty when it has none or core failed |
+| `snapshot-schema-version` | schema_version of that snapshot; empty when core failed |
+<!-- outputs-table:end -->
 
 Outputs are a stable interface: a name or value listed here is not renamed or removed in a patch or minor release. A change is made by adding a new output, listing the old one as deprecated in the CHANGELOG, and removing it no earlier than the next major release. [`examples/use-result.yml`](examples/use-result.yml) reads `result` in a later job:
 
@@ -375,7 +382,18 @@ Open it in the [dashboard](https://budgetgate-dashboard.vercel.app/): it reads a
 
 ## Examples
 
-[`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a single-contract workflow with a committed fixture, a monorepo workflow that only runs when contract code changes, and a chat notification workflow (`notify-chat.yml`) for Slack, Discord, or Microsoft Teams/JSON webhooks on regressions, failures, and recoveries.
+[`examples/`](examples/) has a workflow that builds, deploys and measures each commit's contract code (`measure-contract-code.yml` with `build-fixture.sh`), a workflow that measures the base branch and the pull request together (`measure-both-sides.yml`), a single-contract workflow with a committed fixture, a monorepo workflow that only runs when contract code changes, and a chat notification workflow (`notify-chat.yml`) for Slack, Discord, or Microsoft Teams/JSON webhooks on regressions, failures, and recoveries.
+
+### Measure the base branch and the pull request together
+
+[`examples/measure-both-sides.yml`](examples/measure-both-sides.yml) checks out the base commit and the pull request in separate folders, runs `budget/build-fixture.sh` in each (so each side builds, deploys and writes its own fixture), measures both, and compares the pull request's snapshot against the base snapshot in the same job. Both sides use the same network (`NETWORK`), core version (`binary-version`) and Rust toolchain (the pull request's `rust-toolchain.toml` is copied to the base checkout). It needs no Actions cache and no committed baseline, and works from the first pull request in a repository. Each side runs its own copy of `budget/build-fixture.sh`, so a contract that exists on only one side shows as new or removed and does not stop the run; if the base branch has no build script yet, the generated base baseline is empty.
+
+| | Cached baseline (the default workflow) | Measure both sides |
+|---|---|---|
+| Deployments per pull request | 1 (each side runs in its own run; the default-branch run saves the baseline) | 2 (base and pull request, every pull request) |
+| Deployments per default-branch push | 1 | 0 (runs on `pull_request` only) |
+| Time | 54–65 s for three contracts in [`budgetgate-action-test`](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40932371005), most of it testnet deploys | About twice one side's build-and-deploy time, because the job deploys both sides in one runner; not yet measured on the test network, so no time is claimed here |
+| Reliability | Needs a cached baseline from an earlier default-branch run (cache entries expire after 7 days), and a first pull request has no baseline | No cache or committed baseline; both sides share the same network, core version and toolchain. Still depends on the RPC network and the fixture's deployment |
 
 In `build-fixture.sh`, set `OPTIMIZE=true` to pass `--optimize` to `stellar contract build` and deploy the `.optimized.wasm` output (off by default; `CARGO_PROFILE` and `CARGO_FEATURES` are also supported). Measure the build you actually deploy, and generate a new baseline whenever you switch build options.
 

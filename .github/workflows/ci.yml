@@ -27,6 +27,10 @@ jobs:
     # Users copy the README and examples, so their Action and core pins must agree (#79).
     - name: Check the documented version pins agree
       run: node .github/scripts/check_version_pins.mjs
+
+    # The README's inputs and outputs tables come from action.yml (#210).
+    - name: Check the README tables match action.yml
+      run: node .github/scripts/docs_tables.mjs --check README.md
     - run: npm run build --if-present
 
     - name: Check examples/ for unsafe pull_request_target or workflow_run
@@ -94,6 +98,65 @@ jobs:
 
     - run: npm ci
     - run: npm test
+
+  # Renders the Action's reports from stored real core fixtures and puts them in the job summary
+  # (#209). No token or secret, so it works on pull requests from forks. Compares with the base
+  # branch's rendering so a change to the comment layout is easy to see.
+  report-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24.x'
+
+    # The base branch's own script and committed dist/, so a difference is a real change.
+    - name: Check out the base branch
+      if: github.event_name == 'pull_request'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        path: base-preview
+        persist-credentials: false
+
+    - name: Build the report preview
+      run: |
+        node scripts/report-preview.mjs --out preview-head > preview-head.md
+        {
+          echo "# Report preview"
+          echo
+          echo "Built by the committed \`dist/\` from the stored core fixtures in \`__tests__/fixtures/reports/\`."
+          echo
+          cat preview-head.md
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Show differences from the base branch
+      if: github.event_name == 'pull_request'
+      run: |
+        if [ ! -f base-preview/scripts/report-preview.mjs ]; then
+          echo "The base branch has no \`scripts/report-preview.mjs\` yet, so there is nothing to compare." >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        (cd base-preview && node scripts/report-preview.mjs --out "$GITHUB_WORKSPACE/preview-base" > /dev/null)
+        if diff -ru preview-base preview-head > preview.diff; then
+          echo "No differences from the base branch." >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "::notice::The report preview differs from the base branch; see the job summary."
+          {
+            echo
+            echo "## Differences from the base branch"
+            echo
+            echo "<details><summary>Diff of the rendered reports</summary>"
+            echo
+            echo '~~~diff'
+            cat preview.diff
+            echo '~~~'
+            echo
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
 
   # Unit tests mock core, so this runs the release the README names. It needs no npm packages.
   core-contract:

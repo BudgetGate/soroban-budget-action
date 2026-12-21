@@ -35,6 +35,21 @@ The README shows real reports from [`BudgetGate/budgetgate-action-test`](https:/
 2. Run `node scripts/report-pictures.mjs` (it needs Google Chrome or Chromium; set `CHROME` to its path if it is not found). It fetches each comment, renders it with GitHub's Markdown API and photographs it in GitHub's light and dark colours.
 3. Update the links and the alt text in the README to the new runs and numbers, and commit the PNG files. A new file name must be added to `.github/allowed-binaries.txt`, or the malware scan fails.
 
+## Report preview (#209)
+
+`node scripts/report-preview.mjs` runs the committed `dist/` with a stub core and the stored fixtures in `__tests__/fixtures/` (see `__tests__/fixtures/reports/README.md` for where they come from). It prints the reports for pass, regression, new functions, no baseline, failed run and execution as Markdown; `--out <dir>` writes one file per case. CI's `report-preview` job puts them in the job summary and shows a diff against the base branch, without a token or secret, so it works on pull requests from forks.
+
+## Generated docs tables (#210)
+
+The inputs and outputs tables in the README are generated from `action.yml`:
+
+```bash
+node .github/scripts/docs_tables.mjs --write README.md   # update the marked blocks
+node .github/scripts/docs_tables.mjs --check README.md   # what CI runs
+```
+
+The docs site can copy the script and run it on its own Markdown files with the same `<!-- inputs-table:start -->` / `<!-- outputs-table:start -->` markers, or use `--stdout`. Text outside the markers is left alone, so longer explanations stay next to the table.
+
 ## `dist/` must match `src/`
 
 `action.yml` runs the committed `dist/index.js`, not `src/`, and that file loads other files ncc writes next to it (a chunk such as `835.index.js`). After any change under `src/`, or to a runtime dependency (Dependabot's runtime update PRs included):
