@@ -9,6 +9,7 @@ import { HISTORY_FILE, readHistorySnapshots } from './history';
 import { formatMessage } from './i18n';
 import { checkSnapshotFile } from './snapshot';
 import { fileAtCommit, trackedPath } from './committed-files';
+import { firstRunFacts } from './first-run';
 
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
 // always saved and restored at this one path. It uses '/' on every OS (Node and core accept it on
@@ -336,10 +337,27 @@ async function resolveCachedBaseline(baselinePath: string, scope: string, token:
     path: BASELINE_CACHE_PATH,
     // An event without a base commit is described in English only, as is the reason a cached
     // baseline was rejected: it quotes the check's own message.
-    note: (hasEventBase
-      ? formatMessage(language, 'baselineNoBaselineNote', { baselinePath })
+    note: (rejected
+      ? `> **No usable baseline**: every function is shown as 🆕 NEW and the check passes. The next push to the default branch saves a new baseline.`
+      : hasEventBase
+      ? await firstRunNote(token, language)
       : `> **No baseline found** (${noBaselineDetail}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`) + rejected,
   };
+}
+
+// firstRunNote is the note of a pull request that found no baseline (#200): a welcome on a first
+// run, or a lost cache when the default branch already ran this workflow successfully. It says
+// that the check passes and what creates the baseline, and gives the lines to add when the
+// workflow has no push trigger; a fact it cannot find out is left out.
+async function firstRunNote(token: string, language: string | undefined): Promise<string> {
+  const branch: string = github.context.payload.repository?.default_branch || 'main';
+  const facts = await firstRunFacts(token, branch);
+  if (facts.earlierRun) return formatMessage(language, 'baselineLostNote', { branch });
+  return (
+    formatMessage(language, 'baselineFirstRunNote', { branch }) +
+    (facts.pushTrigger === false ? formatMessage(language, 'baselineNoPushNote', { branch }) : '') +
+    (facts.earlierRun === undefined ? formatMessage(language, 'baselineUnknownCacheNote', { branch }) : '')
+  );
 }
 
 // saveBaseline caches the snapshot that was just compared as the baseline for this commit. It

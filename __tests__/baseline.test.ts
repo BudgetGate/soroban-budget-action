@@ -49,7 +49,7 @@ describe('soroban-budget-action', () => {
 
       expect(mockRestoreCache).toHaveBeenCalledWith([BASELINE_CACHE_PATH], `${BASELINE_CACHE_PREFIX}basesha`, [BASELINE_CACHE_PREFIX], undefined, true);
       expect(baselineArg()).toBe(BASELINE_CACHE_PATH);
-      expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({ body: expect.not.stringContaining('No baseline found') }));
+      expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({ body: expect.not.stringContaining('Welcome to Budget Gate') }));
     });
 
     it('notes when the restored baseline is from another commit than the base', async () => {
@@ -75,7 +75,7 @@ describe('soroban-budget-action', () => {
       expect(baselineArg()).toBe(BASELINE_CACHE_PATH);
       expect(fs.readFileSync(BASELINE_CACHE_PATH, 'utf8').trim()).toBe(EMPTY);
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('no cached baseline'));
-      expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('No baseline found') }));
+      expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('Welcome to Budget Gate') }));
     });
 
     it('falls back to an empty baseline when the cache service fails', async () => {

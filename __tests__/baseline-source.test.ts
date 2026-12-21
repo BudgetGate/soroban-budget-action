@@ -101,13 +101,13 @@ describe('baseline outputs', () => {
     expect(comment()).toContain('**Baseline restored from `history.json` on `budgetgate-history`, commit `basesha`:**');
   });
 
-  it('none: nothing found; the note is unchanged and has no baseline line', async () => {
+  it('none: nothing found; the first-run note and no baseline line', async () => {
     await run();
 
     expect(output('baseline-source')).toBe('none');
     expect(output('baseline_found')).toBe('false');
     expect(output('baseline-commit')).toBe('');
-    expect(comment()).toContain('> **No baseline found** (no `baseline.json` and nothing cached from the base branch), so every function is shown as 🆕 NEW.');
+    expect(comment()).toContain('> **Welcome to Budget Gate.** This is the first report, so there is nothing to compare against yet and every function is shown as 🆕 NEW.');
     expect(comment()).not.toContain('Baseline commit:');
     expect(mockSetFailed).not.toHaveBeenCalled();
   });

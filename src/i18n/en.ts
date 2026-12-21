@@ -17,7 +17,10 @@ export interface ReportMessages {
   baselineChangedNote: string;
   baselineAddedNote: string;
   baselineOtherCommitNote: string;
-  baselineNoBaselineNote: string;
+  baselineFirstRunNote: string;
+  baselineNoPushNote: string;
+  baselineUnknownCacheNote: string;
+  baselineLostNote: string;
   baselineMetaLine: string;
   baselineStaleHint: string;
   functionChangesLine: string;
@@ -69,8 +72,14 @@ export const en: ReportMessages = {
     '> **This pull request adds `{baselinePath}`.** A baseline added by a pull request is not used until it is merged.',
   baselineOtherCommitNote:
     '> **Baseline from another commit:** nothing was cached for {target}, so this compares against the newest cached baseline (`{cachedSha}`). Changes made between the two commits show up in the deltas too.',
-  baselineNoBaselineNote:
-    '> **No baseline found** (no `{baselinePath}` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.',
+  baselineFirstRunNote:
+    '> **Welcome to Budget Gate.** This is the first report, so there is nothing to compare against yet and every function is shown as 🆕 NEW. That is expected, and the check passes.\n>\n> A baseline is saved when this workflow runs on a push to `{branch}`: merge a pull request or push there, and later pull requests are compared against it.',
+  baselineNoPushNote:
+    '\n>\n> **This workflow does not run on pushes to `{branch}`**, so no baseline would be saved. Add this to its `on:` block:\n>\n> ```yaml\n> push:\n>   branches: [{branch}]\n> ```',
+  baselineUnknownCacheNote:
+    '\n>\n> If this is not your first run, GitHub may have removed the cached baseline (it deletes caches unused for 7 days); the next push to `{branch}` saves a new one.',
+  baselineLostNote:
+    '> **The baseline was lost.** A run on `{branch}` succeeded before, so a baseline was saved, but GitHub no longer has it (it deletes caches unused for 7 days, or it was cleared). Every function is shown as 🆕 NEW this time and the check passes. The next push to `{branch}` saves a new baseline.',
   baselineMetaLine: 'Baseline commit: `{commit}`, age: {ageText}.',
   baselineStaleHint: ' Hint: run the workflow on default-branch pushes to refresh the baseline.',
   functionChangesLine: '> **Functions changed in this pull request:** {parts}.',
