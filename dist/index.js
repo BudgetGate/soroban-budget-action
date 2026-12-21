@@ -51086,10 +51086,11 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.PERMISSIONS = void 0;
+exports.DEPENDABOT_NOTE = exports.PERMISSIONS = void 0;
 exports.requiredPermissions = requiredPermissions;
 exports.permissionsBlock = permissionsBlock;
 exports.forkPullRequest = forkPullRequest;
+exports.dependabotRun = dependabotRun;
 exports.permissionMessage = permissionMessage;
 exports.warnPermission = warnPermission;
 const core = __importStar(__nccwpck_require__(37484));
@@ -51138,6 +51139,15 @@ function forkPullRequest() {
         return 'a deleted fork';
     return head && base && head !== base ? head : undefined;
 }
+// dependabotRun is true for a run on a pull request that Dependabot opened. GitHub treats such runs
+// like forks: the token is read-only and no Actions secrets are available unless the workflow
+// asks (a permissions: block raises the token; secrets must be Dependabot secrets). Other bots,
+// such as Renovate, get no special treatment from GitHub, so they are not detected here.
+function dependabotRun() {
+    const pr = github.context.payload?.pull_request;
+    return pr?.user?.login === 'dependabot[bot]' || github.context.actor === 'dependabot[bot]';
+}
+exports.DEPENDABOT_NOTE = 'This run belongs to a Dependabot pull request. GitHub gives Dependabot runs a read-only token and no Actions secrets by default. The permissions: block above raises the token for these runs too; secrets they need must be stored as Dependabot secrets (Settings → Secrets and variables → Dependabot). Measuring does not need a secret: without BUDGET_GATE_SECRET_KEY the example workflow uses a throwaway key.';
 function isForbidden(e) {
     return typeof e === 'object' && e !== null && e.status === 403;
 }
@@ -51166,7 +51176,7 @@ function permissionMessage(e, what, feature, token, features) {
     if (isPersonalToken(token)) {
         return `Could not ${what}: the token given through github-token is not allowed to (${e}). A fine-grained token needs "${FINE_GRAINED[scope] ?? scope}: ${level === 'write' ? 'Read and write' : 'Read-only'}" on this repository; a classic token needs the repo scope. The report is in the job summary.`;
     }
-    return `Could not ${what}: the workflow token has no \`${need}\` permission (${e}). Add this to the workflow or the job; it lists every permission the features that are on need:\n\n${permissionsBlock(features)}\n\nIf the workflow already has it, the token is read-only by a repository or organisation setting: Settings → Actions → General → Workflow permissions (an organisation can force read-only for all its repositories). The report is in the job summary.`;
+    return `Could not ${what}: the workflow token has no \`${need}\` permission (${e}). Add this to the workflow or the job; it lists every permission the features that are on need:\n\n${permissionsBlock(features)}\n\nIf the workflow already has it, the token is read-only by a repository or organisation setting: Settings → Actions → General → Workflow permissions (an organisation can force read-only for all its repositories). The report is in the job summary.${dependabotRun() ? `\n\n${exports.DEPENDABOT_NOTE}` : ''}`;
 }
 // warnPermission writes permissionMessage as a warning: none of these fail the step.
 function warnPermission(e, what, feature, token, features) {
@@ -51986,6 +51996,9 @@ async function run() {
         const fork = (0, permissions_1.forkPullRequest)();
         if (fork) {
             core.info(`This pull request comes from ${fork}. GitHub gives its workflow a read-only token, so the Action does not try to comment, label or create a check run; the report is in the job summary.`);
+        }
+        if (!fork && (0, permissions_1.dependabotRun)()) {
+            core.info('This is a Dependabot pull request. GitHub gives its workflow a read-only token by default, so posting the comment may fail; if it does, the warning says what to change. The report is in the job summary either way.');
         }
         const thresholds = [];
         for (const name of core_args_1.THRESHOLD_INPUTS) {

@@ -15,7 +15,7 @@ import { checkSnapshotFile, countFunctions, FEWER_FUNCTIONS_SHARE } from './snap
 import { functionChangesNote } from './function-changes';
 import { reportDir, writeReportFile as writeReportOutput } from './report-file';
 import { loadText, noMentions, renderText, RunResult, withText } from './comment-text';
-import { Feature, forkPullRequest, requiredPermissions, warnPermission } from './permissions';
+import { dependabotRun, Feature, forkPullRequest, requiredPermissions, warnPermission } from './permissions';
 import { staleFixtureNote } from './stale-fixture';
 import { writeBenchmark } from './benchmark';
 import { parsePartName, runCombine, writePart } from './combine';
@@ -535,6 +535,9 @@ export async function run(): Promise<void> {
     const fork = forkPullRequest();
     if (fork) {
       core.info(`This pull request comes from ${fork}. GitHub gives its workflow a read-only token, so the Action does not try to comment, label or create a check run; the report is in the job summary.`);
+    }
+    if (!fork && dependabotRun()) {
+      core.info('This is a Dependabot pull request. GitHub gives its workflow a read-only token by default, so posting the comment may fail; if it does, the warning says what to change. The report is in the job summary either way.');
     }
     const thresholds: Array<[string, string]> = [];
     for (const name of THRESHOLD_INPUTS) {
