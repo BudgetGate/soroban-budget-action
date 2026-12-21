@@ -269,6 +269,8 @@ Each feature needs one permission of the workflow token. At the start of a run t
 | `check-name` | `checks: write` |
 | `issue-on-regression` | `issues: write` |
 | `history-branch` | `contents: write` |
+| `baseline-cache-keep` | `actions: write` |
+| `status-context` | `statuses: write` |
 <!-- /permissions-table -->
 
 - **Pull requests from forks** get a read-only token from GitHub. The Action sees this from the event, does not try to comment, label or create a check run, and says the report is in the job summary.
