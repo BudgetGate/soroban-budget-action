@@ -198,7 +198,7 @@ describe('checking a restored baseline', () => {
     expect(core.warning).toHaveBeenCalledWith(`The cached baseline ${BASELINE_CACHE_PREFIX}basesha is not used: the name "mint" is used by two functions; core compares functions by name. Every function will show as new; the next default-branch run saves a new baseline.`);
     expect(JSON.parse(fs.readFileSync(BASELINE_CACHE_PATH, 'utf8')).functions).toEqual([]);
     const body: string = mockCreateComment.mock.calls[0][0].body;
-    expect(body).toContain('**No baseline found**');
+    expect(body).toContain('**No usable baseline**');
     expect(body).toContain(`> The cached baseline \`${BASELINE_CACHE_PREFIX}basesha\` was not used: it is not a valid snapshot (the name "mint" is used by two functions; core compares functions by name).`);
     expect(mockSetFailed).not.toHaveBeenCalled();
   });

@@ -45,7 +45,7 @@ describe('restoring the baseline from the history branch', () => {
     expect(baselineArg()).toBe(BASELINE_CACHE_PATH);
     expect(JSON.parse(fs.readFileSync(BASELINE_CACHE_PATH, 'utf8'))).toEqual(snapshot('basesha', 2));
     expect(commentBody()).toContain('**Baseline restored from `history.json` on `budgetgate-history`, commit `basesha`:**');
-    expect(commentBody()).not.toContain('No baseline found');
+    expect(commentBody()).not.toContain('Welcome to Budget Gate');
     expect(commentBody()).not.toContain('not the base commit');
     expect(mockSetFailed).not.toHaveBeenCalled();
   });
@@ -85,7 +85,7 @@ describe('restoring the baseline from the history branch', () => {
 
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining(warning));
     expect(JSON.parse(fs.readFileSync(BASELINE_CACHE_PATH, 'utf8')).functions).toEqual([]);
-    expect(commentBody()).toContain('No baseline found');
+    expect(commentBody()).toContain('Welcome to Budget Gate');
     expect(mockSetFailed).not.toHaveBeenCalled();
   });
 
@@ -95,7 +95,7 @@ describe('restoring the baseline from the history branch', () => {
     await run();
 
     expect(getContent).not.toHaveBeenCalled();
-    expect(commentBody()).toContain('No baseline found');
+    expect(commentBody()).toContain('Welcome to Budget Gate');
   });
 
   it('never reads the history when the cache has a baseline', async () => {
