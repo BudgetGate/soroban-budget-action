@@ -683,7 +683,7 @@ describe('soroban-budget-action', () => {
         const aboveFold = body.slice(0, detailsIndex);
         expect(aboveFold).toContain('**✅ Budget Gate: Passing**: no regression against the baseline.');
         expect(aboveFold).not.toContain('img.shields.io');
-        expect(aboveFold).toContain('No baseline found');
+        expect(aboveFold).toContain('Welcome to Budget Gate');
         expect(aboveFold).toContain('The baseline was measured on testnet, not futurenet');
         expect(aboveFold).toContain("% of Cap uses the network's per-transaction limits at protocol 22, ledger 500.");
         expect(aboveFold).toContain('**20 functions compared** — no regression detected.');
