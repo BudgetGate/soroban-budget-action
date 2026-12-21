@@ -197,7 +197,7 @@ jobs:
         node -e '
           const fs = require("fs"), path = require("path");
           const file = process.env.PASS_SNAPSHOT;
-          if (!path.isAbsolute(file) || JSON.parse(fs.readFileSync(file, "utf8")).schema_version !== process.env.PASS_VERSION) throw new Error(`snapshot-path ${file} is not the snapshot`);
+          if (!path.isAbsolute(file) || JSON.parse(fs.readFileSync(file, "utf8")).schema_version !== process.env.PASS_VERSION) throw new Error("snapshot-path " + file + " is not the snapshot");
           if (process.env.ERROR_SNAPSHOT !== "") throw new Error("snapshot-path is set after core failed");
-          console.log(`snapshot-path ${file}: schema ${process.env.PASS_VERSION}`);
+          console.log("snapshot-path " + file + ": schema " + process.env.PASS_VERSION);
         '

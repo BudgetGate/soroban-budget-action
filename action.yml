@@ -200,7 +200,6 @@ outputs:
     description: 'Boolean string false when no baseline was found and every function was compared against an empty one; empty when the run failed before looking'
   regression_accepted:
     description: 'Boolean string true when a regression was accepted with override-label (result is then pass)'
-    description: 'Boolean string true if core exited 1: a regression or, with execute, a call that failed on the network'
   report-path:
     description: 'Path of a UTF-8 Markdown file with the same report as the job summary (the failed-run note when core could not compare). Empty when no report was made'
   part-path:

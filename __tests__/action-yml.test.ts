@@ -139,6 +139,29 @@ async function actionRun(inputs: Record<string, string>): Promise<string> {
 }
 
 describe('action.yml', () => {
+  // GitHub refuses to load an action.yml with a repeated key, so every step that uses the Action
+  // fails before it starts; jest never loads the file that way, so check it here.
+  it('repeats no key inside an input or output', () => {
+    const yml = fs.readFileSync(path.join(__dirname, '..', 'action.yml'), 'utf8');
+    const repeated: string[] = [];
+    let block = '';
+    let seen = new Set<string>();
+    for (const line of yml.split('\n')) {
+      const entry = /^  ([A-Za-z0-9_-]+):/.exec(line);
+      if (entry || /^\S/.test(line)) {
+        block = entry ? entry[1] : '';
+        seen = new Set();
+        continue;
+      }
+      const key = /^    ([A-Za-z0-9_-]+):/.exec(line)?.[1];
+      if (block && key) {
+        if (seen.has(key)) repeated.push(`${block}.${key}`);
+        seen.add(key);
+      }
+    }
+    expect(repeated).toEqual([]);
+  });
+
   const inputs = declarations('inputs');
   const outputs = declarations('outputs');
 
