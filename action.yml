@@ -135,6 +135,14 @@ inputs:
   check-name:
     description: 'Name of a check run to create on the measured commit with the report. Off when empty'
     required: false
+  status-badge:
+    description: 'true to add an img.shields.io badge under the result line; by default the report loads nothing from another site. Only true or false'
+    required: false
+    default: 'false'
+  require-baseline:
+    description: 'true to fail the step when there is no real baseline to compare against (baseline-source none or unusable), after the report is posted; for protected branches. Only true or false'
+    required: false
+    default: 'false'
   allow-unsafe-event:
     description: 'true to silence the warning and allow execute: true when running on pull_request_target or workflow_run'
     required: false
@@ -198,6 +206,22 @@ outputs:
     description: 'With part-name: the part file to upload as an artifact for the combining job'
   benchmark-path:
     description: 'Absolute path of the file benchmark-path wrote; empty when the input is off or core could not compare'
+  baseline-source:
+    description: 'Where the baseline came from: file, base-commit, release, cache, cache-other-commit, history, none (no baseline: every function is new) or unusable (one was found but its schema_version is not supported: every function is new). Empty when the run failed before looking'
+  baseline-commit:
+    description: 'Commit the baseline was measured at: its recorded commit_sha, else the commit in its cache key or history entry; empty when unknown'
+  baseline-generated-at:
+    description: 'When the baseline was measured (its generated_at, RFC 3339); empty when it does not record one'
+  baseline-age-days:
+    description: 'Whole days since baseline-generated-at; empty when that is empty'
+  snapshot-path:
+    description: 'Absolute path of the snapshot that was compared (.budgetgate/snapshot-<scope>.json measured from fixture-path, or new-path); empty when core failed. functions_measured is its number of functions'
+  snapshot-commit:
+    description: 'commit_sha recorded in that snapshot; empty when it has none or core failed'
+  snapshot-network:
+    description: 'network recorded in that snapshot (testnet, mainnet, futurenet or a passphrase); empty when it has none or core failed'
+  snapshot-schema-version:
+    description: 'schema_version of that snapshot; empty when core failed'
 
 runs:
   using: 'node24'

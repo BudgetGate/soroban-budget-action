@@ -76,9 +76,9 @@ describe('soroban-budget-action', () => {
     await run();
 
     expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
-    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression detected/i));
     expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
-      body: expect.stringContaining('Regression%20Detected'),
+      body: expect.stringContaining('**❌ Budget Gate: Regression detected**: a function costs more than the baseline allows.'),
     }));
   });
 
@@ -97,7 +97,7 @@ describe('soroban-budget-action', () => {
 
     expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'false');
     expect(mockSetFailed).toHaveBeenCalledWith(
-      'soroban-budget-core failed with exit code 2: Error opening baseline: open default: no such file or directory'
+      'Budget Gate: Run failed: soroban-budget-core did not produce a report. soroban-budget-core failed with exit code 2: Error opening baseline: open default: no such file or directory'
     );
     expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
       issue_number: 123,
@@ -118,7 +118,7 @@ describe('soroban-budget-action', () => {
     await run();
 
     expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'false');
-    expect(mockSetFailed).toHaveBeenCalledWith('soroban-budget-core failed with exit code 127: no error output');
+    expect(mockSetFailed).toHaveBeenCalledWith('Budget Gate: Run failed: soroban-budget-core did not produce a report. soroban-budget-core failed with exit code 127: no error output');
     expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
       body: expect.stringContaining('exited with code 127'),
     }));
@@ -309,7 +309,7 @@ describe('soroban-budget-action', () => {
 
       expect(octokit.rest.repos.getCollaboratorPermissionLevel).not.toHaveBeenCalled();
       expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
-      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression detected/i));
     });
 
     it('does not accept a regression when a reader adds the override label', async () => {
@@ -324,7 +324,7 @@ describe('soroban-budget-action', () => {
 
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not accepting the regression'));
       expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
-      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression detected/i));
     });
 
     describe('regression_detected on every failure path (#69)', () => {
@@ -420,7 +420,7 @@ describe('soroban-budget-action', () => {
         await run();
 
         expect(lastRegressionOutput()).toBe('true');
-        expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+        expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression detected/i));
       });
 
       it('keeps regression_detected as true even when posting the PR comment fails or throws afterwards', async () => {
@@ -431,7 +431,7 @@ describe('soroban-budget-action', () => {
         await run();
 
         expect(lastRegressionOutput()).toBe('true');
-        expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+        expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression detected/i));
       });
 
       it('keeps regression_detected as true when writing history fails on a default-branch push', async () => {
@@ -454,7 +454,7 @@ describe('soroban-budget-action', () => {
 
         expect(lastRegressionOutput()).toBe('true');
         expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('history API down'));
-        expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression detected'));
+        expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression detected/i));
       });
 
       it('preserves regression_detected as true even if an unexpected error is thrown after core exited 1', async () => {
@@ -481,7 +481,7 @@ describe('soroban-budget-action', () => {
         expect(core.error).toHaveBeenCalledTimes(1);
         expect(mockSetFailed).not.toHaveBeenCalled();
         expect(process.exitCode).toBe(1);
-        expect(core.info).toHaveBeenCalledWith('Resource cost regression detected! Check the PR comment for details.');
+        expect(core.info).toHaveBeenCalledWith('Budget Gate: Regression detected: a function costs more than the baseline allows. See the report in the PR comment or the job summary.');
       });
 
       it('keeps core stderr out of the annotation of a failed run, but in the log', async () => {
@@ -508,7 +508,7 @@ describe('soroban-budget-action', () => {
         await run();
 
         expect(core.error).not.toHaveBeenCalled();
-        expect(mockSetFailed).toHaveBeenCalledWith('Resource cost regression detected! Check the PR comment for details.');
+        expect(mockSetFailed).toHaveBeenCalledWith('Budget Gate: Regression detected: a function costs more than the baseline allows. See the report in the PR comment or the job summary.');
       });
 
       it('annotates the committed fixture file on regression with compared function count', async () => {
@@ -681,7 +681,8 @@ describe('soroban-budget-action', () => {
         expect(detailsIndex).toBeGreaterThan(0);
 
         const aboveFold = body.slice(0, detailsIndex);
-        expect(aboveFold).toContain('![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Passing-success)');
+        expect(aboveFold).toContain('**✅ Budget Gate: Passing**: no regression against the baseline.');
+        expect(aboveFold).not.toContain('img.shields.io');
         expect(aboveFold).toContain('No baseline found');
         expect(aboveFold).toContain('The baseline was measured on testnet, not futurenet');
         expect(aboveFold).toContain("% of Cap uses the network's per-transaction limits at protocol 22, ledger 500.");

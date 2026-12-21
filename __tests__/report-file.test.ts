@@ -12,7 +12,8 @@ describe('report-path', () => {
   const inputs = (overrides: Record<string, string> = {}) => (name: string) =>
     ({ 'github-token': 'fake-token', 'fixture-path': 'fixture.json', 'binary-path': './budget-core', ...overrides } as Record<string, string>)[name] ?? '';
   const reportPath = () => mockSetOutput.mock.calls.filter(([n]) => n === 'report-path').map(([, v]) => v as string).at(-1);
-  const summaryText = () => mockSummary.addRaw.mock.calls.map(([t]) => t as string).at(-1)!;
+  // The report, not the time-per-phase table (#148) that the summary gets after it.
+  const summaryText = () => mockSummary.addRaw.mock.calls.map(([t]) => t as string).filter((t) => !t.includes('<summary>Time per phase</summary>')).at(-1)!;
 
   beforeEach(() => {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), 'budgetgate-runner-temp-'));

@@ -13,8 +13,9 @@ describe('outputs', () => {
     if (snapshot !== null) fs.writeFileSync(snapshotOf(args), snapshot);
     return exitCode;
   };
-  // report-path (#111) is a temporary file path, so these tests leave it out.
-  const outputs = (): Record<string, string> => Object.fromEntries(mockSetOutput.mock.calls.filter((c) => c[0] !== 'report-path').map((c) => [c[0], c[1]]));
+  // report-path (#111) is a temporary file path, so these tests leave it out, as they do the
+  // baseline-* (#113) and snapshot-* (#112) outputs, which baseline-source and snapshot-output test.
+  const outputs = (): Record<string, string> => Object.fromEntries(mockSetOutput.mock.calls.filter((c) => c[0] !== 'report-path' && !/^(baseline|snapshot)-/.test(c[0])).map((c) => [c[0], c[1]]));
 
   beforeEach(() => {
     fs.writeFileSync('base.json', '{"schema_version":"2.0","functions":[]}');
@@ -36,7 +37,7 @@ describe('outputs', () => {
     await run();
 
     expect(outputs()).toEqual({ baseline_found: 'true', functions_measured: '3', regression_detected: 'true', result: 'regression', regression_accepted: 'false' });
-    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression'));
+    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression/i));
   });
 
   it('is pass, with regression_accepted, when a maintainer accepted the regression', async () => {

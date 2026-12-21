@@ -96,7 +96,7 @@ old report` },
     expect(mockSummary.addRaw).toHaveBeenCalledWith(expect.stringContaining('| f | CPUInstructions |'));
     expect(mockSummary.write).toHaveBeenCalled();
     if (fails) {
-      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Resource cost regression detected'));
+      expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('Budget Gate: Regression detected'));
     } else {
       expect(mockSetFailed).not.toHaveBeenCalled();
     }
@@ -161,7 +161,7 @@ old report` }]);
     await run();
 
     expect(mockSetFailed).toHaveBeenCalledTimes(1);
-    expect(mockSetFailed).toHaveBeenCalledWith('soroban-budget-core failed with exit code 2: no error output');
+    expect(mockSetFailed).toHaveBeenCalledWith('Budget Gate: Run failed: soroban-budget-core did not produce a report. soroban-budget-core failed with exit code 2: no error output');
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Could not update the PR comment'));
   });
 
@@ -177,7 +177,7 @@ old report` }]);
 
     expect(mockPaginate).not.toHaveBeenCalled();
     expect(mockCreateComment).not.toHaveBeenCalled();
-    expect(mockSetFailed).toHaveBeenCalledWith('soroban-budget-core failed with exit code 2: no error output');
+    expect(mockSetFailed).toHaveBeenCalledWith('Budget Gate: Run failed: soroban-budget-core did not produce a report. soroban-budget-core failed with exit code 2: no error output');
   });
 
   it('skips comment creation when not in a PR context', async () => {

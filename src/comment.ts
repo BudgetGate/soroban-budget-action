@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { formatMessage } from './i18n';
+import { statusHeader } from './status';
 
 // Hidden marker that identifies the Budget Gate report comment on a PR.
 // Without a comment id this is exactly the marker used by earlier versions, so
@@ -234,24 +235,22 @@ function wholeLines(text: string, max: number): string {
   return cut > 0 ? text.slice(0, cut) : '';
 }
 
-export function failedRunComment(exitCode: number, details?: CommentDetails, commentId?: string, language?: string): string {
+export function failedRunComment(exitCode: number, details?: CommentDetails, commentId?: string, language?: string, badge = false): string {
   const { serverUrl, repo, runId } = github.context;
   const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
   const hint = exitCode === 2 ? formatMessage(language, 'failedRunHint') : '';
-  const marker = commentMarker(commentId);
-  const heading = commentHeading(commentId, language);
+  const header = statusHeader('run-failed', badge, commentHeading(commentId, language), language);
   const footer = details ? `\n\n${commentFooter(details, language)}` : '';
-  return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n${formatMessage(language, 'failedRunBody', { exitCode, runUrl })}${hint}${footer}`;
+  return `${commentMarker(commentId)}\n${header}\n\n${formatMessage(language, 'failedRunBody', { exitCode, runUrl })}${hint}${footer}`;
 }
 
-export function skippedRunComment(details?: CommentDetails, commentId?: string, language?: string): string {
+export function skippedRunComment(details?: CommentDetails, commentId?: string, language?: string, badge = false): string {
   const sha = (details?.commitSha || github.context.sha || 'unknown').substring(0, 7);
   const { serverUrl, repo, runId } = github.context;
   const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-  const marker = commentMarker(commentId);
-  const heading = commentHeading(commentId, language);
+  const header = statusHeader('skipped', badge, commentHeading(commentId, language), language);
   const footer = details ? `\n\n${commentFooter(details, language)}` : '';
-  return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Skipped-lightgrey)\n\n${formatMessage(language, 'skippedRunBody', { sha, runUrl })}${footer}`;
+  return `${commentMarker(commentId)}\n${header}\n\n${formatMessage(language, 'skippedRunBody', { sha, runUrl })}${footer}`;
 }
 
 export async function updateExistingSkippedComment(token: string, body: string, commentId?: string): Promise<boolean> {

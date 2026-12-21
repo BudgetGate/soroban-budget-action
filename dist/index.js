@@ -48838,6 +48838,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.BASE_BASELINE_PATH = exports.BASELINE_CACHE_PREFIX = exports.BASELINE_CACHE_PATH = void 0;
 exports.measurementScope = measurementScope;
 exports.baselineCachePrefix = baselineCachePrefix;
+exports.isRealBaseline = isRealBaseline;
 exports.resolveBaseline = resolveBaseline;
 exports.saveBaseline = saveBaseline;
 const cache = __importStar(__nccwpck_require__(5116));
@@ -48875,6 +48876,12 @@ function baselineCachePrefix(scope) {
 }
 // A baseline with no functions: core then reports every function as new.
 const EMPTY_BASELINE = '{"schema_version":"2.0","functions":[]}\n';
+// Sources that compare against a real measurement; the others show every function as new.
+function isRealBaseline(source) {
+    return source !== 'none' && source !== 'unusable';
+}
+// The snapshot versions core reads (its SCHEMA.md).
+const SUPPORTED_SCHEMA_VERSIONS = ['1.0', '2.0'];
 // Where the base commit's copy of a committed baseline file is written on pull requests.
 exports.BASE_BASELINE_PATH = '.budgetgate/base-baseline.json';
 // mergeGroupBaseSha reads the base commit from a merge_group payload. GitHub sends base_sha in
@@ -48883,6 +48890,34 @@ function mergeGroupBaseSha(mergeGroup) {
     return mergeGroup?.base_sha ?? mergeGroup?.base_commit?.sha ?? mergeGroup?.base_commit?.id;
 }
 async function resolveBaseline(baselinePath, token, scope, releaseBaseline, language, history = { branch: '' }) {
+    const found = await usableBaseline(await findBaseline(baselinePath, token, scope, releaseBaseline, language, history));
+    return { ...found, empty: !isRealBaseline(found.source) };
+}
+// usableBaseline replaces a baseline whose schema_version core does not read: it would fail the
+// run with exit 2 and no report. Compared against an empty one instead, every function shows as
+// new and the reason is noted. A file that is not JSON is still left for core to report.
+function usableBaseline(found) {
+    let version;
+    try {
+        version = JSON.parse(fs.readFileSync(found.path, 'utf8')).schema_version;
+    }
+    catch {
+        return found;
+    }
+    if (typeof version === 'string' && SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
+        return found;
+    }
+    const reason = `its schema_version is ${JSON.stringify(version ?? null)}; this Action reads ${SUPPORTED_SCHEMA_VERSIONS.join(' and ')}`;
+    core.warning(`The baseline from ${found.source} (${found.path}) cannot be used: ${reason}. Every function will show as new.`);
+    fs.mkdirSync(path.dirname(exports.BASELINE_CACHE_PATH), { recursive: true });
+    fs.writeFileSync(exports.BASELINE_CACHE_PATH, EMPTY_BASELINE);
+    return {
+        path: exports.BASELINE_CACHE_PATH,
+        source: 'unusable',
+        note: `> **The baseline could not be used** (\`${found.path}\`: ${reason}), so every function is shown as 🆕 NEW.`,
+    };
+}
+async function findBaseline(baselinePath, token, scope, releaseBaseline, language, history) {
     if (releaseBaseline) {
         const fromRelease = await resolveReleaseBaseline(token, releaseBaseline);
         if (fromRelease)
@@ -48890,6 +48925,7 @@ async function resolveBaseline(baselinePath, token, scope, releaseBaseline, lang
     }
     // A directory or other non-file at baseline-path is not a baseline (validateInputs warns).
     if (!fs.existsSync(baselinePath) || !fs.statSync(baselinePath).isFile()) {
+        core.info(`Looking for a cached baseline, because ${baselinePath} is not a file.`);
         return resolveCachedBaseline(baselinePath, scope, token, history, language);
     }
     const pr = github.context.payload.pull_request;
@@ -48898,7 +48934,7 @@ async function resolveBaseline(baselinePath, token, scope, releaseBaseline, lang
     const tracked = hasPrContext ? await (0, committed_files_1.trackedPath)(baselinePath) : undefined;
     if (!hasPrContext || !tracked) {
         core.info(`Using baseline file ${baselinePath}.`);
-        return { path: baselinePath };
+        return { path: baselinePath, source: 'file' };
     }
     const baseSha = (pr?.base?.sha ?? mergeGroupBaseSha(mergeGroup));
     const baseCopy = baseSha ? await (0, committed_files_1.fileAtCommit)(token, tracked, baseSha) : undefined;
@@ -48907,17 +48943,18 @@ async function resolveBaseline(baselinePath, token, scope, releaseBaseline, lang
         fs.writeFileSync(exports.BASE_BASELINE_PATH, baseCopy);
         core.info(`Using ${baselinePath} from the base commit ${baseSha.substring(0, 7)}.`);
         if (baseCopy === fs.readFileSync(baselinePath, 'utf8')) {
-            return { path: exports.BASE_BASELINE_PATH };
+            return { path: exports.BASE_BASELINE_PATH, source: 'base-commit' };
         }
         return {
             path: exports.BASE_BASELINE_PATH,
+            source: 'base-commit',
             note: (0, i18n_1.formatMessage)(language, 'baselineChangedNote', { baselinePath }),
         };
     }
     core.warning(`${baselinePath} is not in the base commit, so a baseline added by this pull request is not used.`);
     const cached = await resolveCachedBaseline(baselinePath, scope, token, history, language);
     const added = (0, i18n_1.formatMessage)(language, 'baselineAddedNote', { baselinePath });
-    return { path: cached.path, empty: cached.empty, note: cached.note ? `${added}\n\n${cached.note}` : added };
+    return { ...cached, note: cached.note ? `${added}\n\n${cached.note}` : added };
 }
 // resolveCachedBaseline restores the snapshot cached from the base branch, or writes an empty
 // baseline with a visible note.
@@ -48952,11 +48989,13 @@ async function resolveHistoryBaseline(token, branch, file, baseSha, cacheMiss) {
     const source = `\`${file}\` on \`${branch}\``;
     if (exact) {
         core.info(`${cacheMiss} Using the snapshot of ${commit} from ${file} on ${branch}.`);
-        return { path: exports.BASELINE_CACHE_PATH, note: `> **Baseline restored from ${source}, ${commitMd}:** nothing was cached for the base commit, so this compares against its snapshot in the history.` };
+        return { path: exports.BASELINE_CACHE_PATH, source: 'history', commit: sha || undefined, note: `> **Baseline restored from ${source}, ${commitMd}:** nothing was cached for the base commit, so this compares against its snapshot in the history.` };
     }
     core.warning(`${cacheMiss} ${file} on ${branch} has no snapshot of ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'the base commit'}; comparing against its newest, ${commit}.`);
     return {
         path: exports.BASELINE_CACHE_PATH,
+        source: 'history',
+        commit: sha || undefined,
         note: `> **Baseline restored from ${source}, ${commitMd}, which is not the base commit${baseSha ? ` (\`${baseSha.substring(0, 7)}\`)` : ''}:** nothing was cached and the history has no snapshot of the base commit, so this compares against its newest snapshot. Changes made between the two commits show up in the deltas too.`,
     };
 }
@@ -49010,7 +49049,9 @@ async function resolveCachedBaseline(baselinePath, scope, token, history, langua
     let cacheMiss = `No baseline file at ${baselinePath} and no cached baseline.`;
     let rejected = '';
     try {
+        core.debug(`cache restore: key ${exactKey}${restoreKeys ? `, else the newest key starting with ${prefix}` : ''}, at ${exports.BASELINE_CACHE_PATH}`);
         const key = await cache.restoreCache([exports.BASELINE_CACHE_PATH], exactKey, restoreKeys, undefined, CROSS_OS_CACHE);
+        core.debug(`cache restore result: ${key ?? 'no entry'}`);
         // A restored baseline gets the same check as one about to be saved (#199): entries saved
         // before that check, or written by another tool, can be broken.
         const check = key ? (0, snapshot_1.checkSnapshotFile)(exports.BASELINE_CACHE_PATH) : undefined;
@@ -49020,21 +49061,26 @@ async function resolveCachedBaseline(baselinePath, scope, token, history, langua
         }
         else if (key) {
             core.info(`Restored baseline from cache entry ${key}.`);
+            const keyCommit = key.substring(prefix.length);
             if (key === exactKey) {
                 if (!hasEventBase) {
                     const sha = github.context.sha || '';
                     return {
                         path: exports.BASELINE_CACHE_PATH,
+                        source: 'cache',
+                        commit: keyCommit,
                         note: `> **Baseline from this commit (\`${sha.substring(0, 7)}\`):** this event has no base commit, so it compares against the cached baseline of the commit being measured.`,
                     };
                 }
-                return { path: exports.BASELINE_CACHE_PATH };
+                return { path: exports.BASELINE_CACHE_PATH, source: 'cache', commit: keyCommit };
             }
             // The prefix fallback picks the newest baseline of any commit, for example after GitHub
             // evicted the base commit's entry. Its deltas include every change since that commit.
             core.warning(`No baseline was cached for ${baseSha ? `commit ${baseSha.substring(0, 7)}` : 'this run'}; comparing against ${key} instead.`);
             return {
                 path: exports.BASELINE_CACHE_PATH,
+                source: 'cache-other-commit',
+                commit: keyCommit,
                 note: (0, i18n_1.formatMessage)(language, 'baselineOtherCommitNote', {
                     target: baseSha ? `the base commit (\`${baseSha.substring(0, 7)}\`)` : 'this run',
                     cachedSha: key.substring(prefix.length, prefix.length + 7),
@@ -49060,7 +49106,7 @@ async function resolveCachedBaseline(baselinePath, scope, token, history, langua
         ? `no \`${baselinePath}\` and nothing cached from the base branch`
         : `no \`${baselinePath}\` and nothing cached for commit \`${sha.substring(0, 7)}\` (this event has no base commit)`;
     return {
-        empty: true,
+        source: 'none',
         path: exports.BASELINE_CACHE_PATH,
         // An event without a base commit is described in English only, as is the reason a cached
         // baseline was rejected: it quotes the check's own message.
@@ -49120,7 +49166,7 @@ async function resolveReleaseBaseline(token, selector) {
         fs.mkdirSync(path.dirname(outPath), { recursive: true });
         fs.writeFileSync(outPath, buf);
         core.info(`Using the baseline from release ${release.data.tag_name}.`);
-        return { path: outPath, note: `> **Baseline from release ${release.data.tag_name}.**` };
+        return { path: outPath, source: 'release', note: `> **Baseline from release ${release.data.tag_name}.**` };
     }
     catch (e) {
         core.warning(`Could not use the release baseline (${selector}): ${e}. Falling back to the normal baseline.`);
@@ -49648,6 +49694,7 @@ exports.updateExistingSkippedComment = updateExistingSkippedComment;
 const core = __importStar(__nccwpck_require__(37484));
 const github = __importStar(__nccwpck_require__(93228));
 const i18n_1 = __nccwpck_require__(23572);
+const status_1 = __nccwpck_require__(65565);
 // Hidden marker that identifies the Budget Gate report comment on a PR.
 // Without a comment id this is exactly the marker used by earlier versions, so
 // existing comments keep being updated. With an id, each id gets its own marker.
@@ -49861,23 +49908,21 @@ function wholeLines(text, max) {
     const cut = text.lastIndexOf('\n', max);
     return cut > 0 ? text.slice(0, cut) : '';
 }
-function failedRunComment(exitCode, details, commentId, language) {
+function failedRunComment(exitCode, details, commentId, language, badge = false) {
     const { serverUrl, repo, runId } = github.context;
     const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
     const hint = exitCode === 2 ? (0, i18n_1.formatMessage)(language, 'failedRunHint') : '';
-    const marker = commentMarker(commentId);
-    const heading = commentHeading(commentId, language);
+    const header = (0, status_1.statusHeader)('run-failed', badge, commentHeading(commentId, language), language);
     const footer = details ? `\n\n${commentFooter(details, language)}` : '';
-    return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Run%20Failed-lightgrey)\n\n${(0, i18n_1.formatMessage)(language, 'failedRunBody', { exitCode, runUrl })}${hint}${footer}`;
+    return `${commentMarker(commentId)}\n${header}\n\n${(0, i18n_1.formatMessage)(language, 'failedRunBody', { exitCode, runUrl })}${hint}${footer}`;
 }
-function skippedRunComment(details, commentId, language) {
+function skippedRunComment(details, commentId, language, badge = false) {
     const sha = (details?.commitSha || github.context.sha || 'unknown').substring(0, 7);
     const { serverUrl, repo, runId } = github.context;
     const runUrl = details?.runUrl || `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-    const marker = commentMarker(commentId);
-    const heading = commentHeading(commentId, language);
+    const header = (0, status_1.statusHeader)('skipped', badge, commentHeading(commentId, language), language);
     const footer = details ? `\n\n${commentFooter(details, language)}` : '';
-    return `${marker}\n${heading}\n\n![BudgetGate Status](https://img.shields.io/badge/BudgetGate-Skipped-lightgrey)\n\n${(0, i18n_1.formatMessage)(language, 'skippedRunBody', { sha, runUrl })}${footer}`;
+    return `${commentMarker(commentId)}\n${header}\n\n${(0, i18n_1.formatMessage)(language, 'skippedRunBody', { sha, runUrl })}${footer}`;
 }
 async function updateExistingSkippedComment(token, body, commentId) {
     const pr = github.context.payload.pull_request;
@@ -50653,6 +50698,19 @@ exports.en = {
     ageDay: '{n} day',
     ageDays: '{n} days',
     unknown: 'unknown',
+    // The result of a run, worded once (#151): the comment, the summary, the log and the annotation
+    // all take their words from here.
+    statusName: 'Budget Gate',
+    statusPassing: 'Passing',
+    statusPassingDetail: 'no regression against the baseline.',
+    statusRegression: 'Regression detected',
+    statusRegressionDetail: 'a function costs more than the baseline allows.',
+    statusCheckFailed: 'Check failed',
+    statusCheckFailedDetail: 'a function costs more than the baseline allows, or a call failed when executed on the network.',
+    statusRunFailed: 'Run failed',
+    statusRunFailedDetail: 'soroban-budget-core did not produce a report.',
+    statusSkipped: 'Skipped',
+    statusSkippedDetail: 'this commit was not measured.',
 };
 
 
@@ -50693,6 +50751,17 @@ exports.es = {
     ageDay: '{n} día',
     ageDays: '{n} días',
     unknown: 'desconocido',
+    statusName: 'Budget Gate',
+    statusPassing: 'Correcto',
+    statusPassingDetail: 'ninguna regresión respecto a la línea base.',
+    statusRegression: 'Regresión detectada',
+    statusRegressionDetail: 'una función cuesta más de lo que permite la línea base.',
+    statusCheckFailed: 'Comprobación fallida',
+    statusCheckFailedDetail: 'una función cuesta más de lo que permite la línea base, o una llamada falló al ejecutarse en la red.',
+    statusRunFailed: 'Ejecución fallida',
+    statusRunFailedDetail: 'soroban-budget-core no generó un informe.',
+    statusSkipped: 'Omitido',
+    statusSkippedDetail: 'este commit no se midió.',
 };
 
 
@@ -50869,6 +50938,94 @@ function warnPermission(e, what, feature, token, features) {
 
 /***/ },
 
+/***/ 20119
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.Phases = void 0;
+exports.debugInputs = debugInputs;
+const core = __importStar(__nccwpck_require__(37484));
+// Phases groups the log by what the run is doing (#148): one collapsible group per phase, ended
+// before the next starts or when the run stops, and the time each took for the job summary.
+// The Actions log does not nest groups, so only one is open at a time.
+class Phases {
+    constructor(now = Date.now) {
+        this.now = now;
+        this.timings = [];
+    }
+    start(name) {
+        this.end();
+        core.startGroup(name);
+        this.current = { name, started: this.now() };
+    }
+    // end closes the open group, if any; calling it again does nothing, so every way out of the run
+    // can call it.
+    end() {
+        if (!this.current)
+            return;
+        core.endGroup();
+        this.timings.push([this.current.name, this.now() - this.current.started]);
+        this.current = undefined;
+    }
+    // table is the job summary's timing table: every phase that ran, in order.
+    table() {
+        if (!this.timings.length)
+            return '';
+        const rows = this.timings.map(([name, ms]) => `| ${name} | ${(ms / 1000).toFixed(1)} s |`).join('\n');
+        return `\n\n<details><summary>Time per phase</summary>\n\n| Phase | Time |\n|---|---:|\n${rows}\n\n</details>\n`;
+    }
+}
+exports.Phases = Phases;
+// Inputs whose values are never written to the log, even with debugging on: the token, and the
+// RPC URL, which often carries a provider key.
+const HIDDEN_INPUTS = new Set(['github-token', 'rpc-url']);
+// debugInputs writes how each input was read, for a maintainer answering a bug report.
+function debugInputs(names) {
+    for (const name of names) {
+        const value = core.getInput(name);
+        const shown = value === '' ? '(empty)' : HIDDEN_INPUTS.has(name) ? '(set, not shown)' : JSON.stringify(value);
+        core.debug(`input ${name}: ${shown}`);
+    }
+}
+
+
+/***/ },
+
 /***/ 63336
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -51008,13 +51165,14 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.COLLAPSE_LINE_THRESHOLD = void 0;
+exports.COLLAPSE_LINE_THRESHOLD = exports.INPUT_NAMES = void 0;
 exports.isTruthy = isTruthy;
 exports.parseExecute = parseExecute;
 exports.parseBooleanInput = parseBooleanInput;
 exports.thresholdNote = thresholdNote;
 exports.validateInputs = validateInputs;
 exports.parseFailOnRegression = parseFailOnRegression;
+exports.baselineFacts = baselineFacts;
 exports.sanitizeAnnotationText = sanitizeAnnotationText;
 exports.splitCoreOutput = splitCoreOutput;
 exports.countComparedFunctions = countComparedFunctions;
@@ -51041,6 +51199,9 @@ const permissions_1 = __nccwpck_require__(10331);
 const stale_fixture_1 = __nccwpck_require__(50018);
 const benchmark_1 = __nccwpck_require__(46800);
 const combine_1 = __nccwpck_require__(36270);
+const phases_1 = __nccwpck_require__(20119);
+const snapshot_output_1 = __nccwpck_require__(95761);
+const status_1 = __nccwpck_require__(65565);
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
@@ -51154,6 +51315,45 @@ function parseFailOnRegression(value) {
     if (v === 'false')
         return false;
     throw new Error(`fail-on-regression must be true or false, not ${JSON.stringify(value)}`);
+}
+// baselineFacts reads the commit and the measurement time a baseline records. The report's
+// baseline line and the baseline-* outputs both come from it, so they cannot disagree (#113). A
+// commit_sha of "dynamic" (snapshots made before core recorded commits) counts as unknown.
+function baselineFacts(baseline, now = Date.now()) {
+    let parsed = {};
+    try {
+        parsed = JSON.parse(fs.readFileSync(baseline.path, 'utf8'));
+    }
+    catch {
+        // Not valid JSON or unreadable: core reports it.
+    }
+    const recorded = typeof parsed?.commit_sha === 'string' && parsed.commit_sha !== 'dynamic' ? parsed.commit_sha : '';
+    const generatedAt = typeof parsed?.generated_at === 'string' ? parsed.generated_at : '';
+    const ms = generatedAt ? Date.parse(generatedAt) : NaN;
+    return {
+        commit: recorded || baseline.commit || '',
+        generatedAt: Number.isFinite(ms) ? generatedAt : '',
+        ageDays: Number.isFinite(ms) ? Math.floor((now - ms) / 86400000) : undefined,
+    };
+}
+// Every input the Action reads, for the debug log (#148). A test keeps it equal to action.yml's.
+exports.INPUT_NAMES = [
+    'github-token', 'baseline-path', 'new-path', 'fixture-path', 'rpc-url', 'binary-path', 'binary-version', 'execute',
+    'fail-on-regression', 'stale-fixture-note', 'benchmark-path', 'part-name', 'combine-parts', 'expected-parts', 'report-dir',
+    'comment-header', 'comment-header-file', 'comment-footer', 'comment-footer-file', 'history-branch', 'history-file',
+    'history-limit', 'comment-id', 'post-comment', 'report-path', 'pr-number', 'badge', 'trend-chart', 'verify-attestation',
+    'working-directory', 'save-on', 'baseline-branches', 'baseline-release', 'override-label', 'comment', 'regression-label',
+    'issue-on-regression', 'check-name', 'status-badge', 'require-baseline', 'allow-unsafe-event', 'skip', 'language',
+    'max-delta-pct', 'cap-warning-pct', 'fail-on-cap-warning', 'max-cpu-increase', 'max-read-bytes-increase',
+    'max-write-bytes-increase', 'max-read-entries-increase', 'max-write-entries-increase', 'annotations', 'collapse-report',
+];
+// finish closes the log's groups and adds the timing table, so the result is the last line and
+// is outside every group. Every way out of a run that measured calls it.
+async function finish(phases) {
+    phases.end();
+    const table = phases.table();
+    if (table)
+        await writeSummary(table);
 }
 function writeReportFile(reportPath, report) {
     if (!reportPath)
@@ -51366,6 +51566,7 @@ async function checkUnsafeEvent(execute, allowUnsafeEvent) {
     }
 }
 async function run() {
+    const phases = new phases_1.Phases();
     // Set once part-name is read, so a run that stops later still leaves a failed part (#212).
     let partName = '';
     // Default to false so any early failure leaves regression_detected defined.
@@ -51442,6 +51643,8 @@ async function run() {
         }
         const checkName = core.getInput('check-name');
         const execute = parseExecute(core.getInput('execute'));
+        const requireBaseline = parseBooleanInput('require-baseline', core.getInput('require-baseline'));
+        const badge = parseBooleanInput('status-badge', core.getInput('status-badge'));
         const benchmarkPath = core.getInput('benchmark-path').trim();
         const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
         const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
@@ -51499,6 +51702,9 @@ async function run() {
             process.chdir(resolved);
             core.info(`Working directory: ${resolved}`);
         }
+        (0, phases_1.debugInputs)(exports.INPUT_NAMES);
+        const eventPr = github.context.payload.pull_request;
+        core.debug(`event ${github.context.eventName || '(none)'} on ${github.context.ref || '(no ref)'} at ${github.context.sha || '(no sha)'}${eventPr ? `, pull request #${eventPr.number} with base ${eventPr.base?.sha ?? '(unknown)'}` : `, previous commit ${github.context.payload.before || '(unknown)'}`}`);
         if (execute && !fixturePath) {
             throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
         }
@@ -51509,7 +51715,7 @@ async function run() {
             core.info('Skipping measurement (skip: true).');
             const sha = (github.context.sha || 'unknown').substring(0, 7);
             const summaryLine = (0, i18n_1.formatMessage)(language, 'skippedSummaryLine', { sha });
-            const skippedComment = (0, comment_1.skippedRunComment)({ commitSha: github.context.sha }, commentId, language);
+            const skippedComment = (0, comment_1.skippedRunComment)({ commitSha: github.context.sha }, commentId, language, badge);
             await writeSummary(`${summaryLine}\n\n${skippedComment}`);
             writeReportFile(reportPath, skippedComment);
             if (github.context.payload.pull_request && token) {
@@ -51531,7 +51737,8 @@ async function run() {
             // Never trust comments or a heading coming from the artifact: strip any HTML comments and
             // add our own marker and heading for this comment id.
             const withoutComments = text.replace(/<!--[\s\S]*?-->/g, '');
-            const cleaned = withoutComments.replace(/^\s*### 📊 Soroban Resource Budget Report(?:: [A-Za-z0-9._-]+)?\s*\n?/, '').trim();
+            // The status line (#151) comes before the heading, so the first heading line is removed wherever it is.
+            const cleaned = withoutComments.replace(/^[ \t]*### 📊 Soroban Resource Budget Report(?:: [A-Za-z0-9._-]+)?[ \t]*\n?/m, '').trim();
             if (!cleaned) {
                 throw new Error(`report file ${reportPath} has no report text`);
             }
@@ -51550,14 +51757,20 @@ async function run() {
                 core.warning(`history-branch is set to ${historyBranch}, but the token cannot write to this repository, so ${history_1.HISTORY_FILE} will not be updated. Grant it in the workflow: permissions: contents: write`);
             }
         }
+        phases.start('Download core');
         // Default binary-version comes from action.yml (0.2.8, the tested core).
         // Download binary if version is specified
         const useRelease = Boolean(binaryVersion && !binaryPath);
         if (useRelease) {
+            core.info(`Downloading core ${binaryVersion}, because binary-version is set and binary-path is not.`);
             binaryPath = await (0, core_binary_1.downloadCore)(binaryVersion, { verifyAttestation: verifyAttestationEnabled, githubToken: token });
         }
         else if (!binaryPath) {
             binaryPath = './budget-core';
+            core.info('Using ./budget-core, because neither binary-path nor binary-version is set.');
+        }
+        else {
+            core.info(`Using ${binaryPath} from binary-path.`);
         }
         if (!useRelease) {
             await (0, committed_files_1.rejectPullRequestFile)(binaryPath, 'The core binary', 'Use binary-version, or build core in an earlier step without committing it.');
@@ -51577,6 +51790,8 @@ async function run() {
         catch {
             coreVersion = 'unknown';
         }
+        core.info(`Core version: ${coreVersion}`);
+        phases.start('Baseline');
         // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
         // the note could stay on a comment this run leaves alone.
         if (github.context.payload.pull_request && commentMode === 'always' && !fork && !partName) {
@@ -51586,25 +51801,24 @@ async function run() {
         const baseline = await (0, baseline_1.resolveBaseline)(baselinePath, token, scope, releaseBaseline, language, { branch: historyBranch, file: historyFile });
         // Known for certain once the baseline is resolved, so it is set on every path from here (#110).
         core.setOutput('baseline_found', String(!baseline.empty));
-        // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
-        try {
-            const raw = fs.readFileSync(baseline.path, 'utf8');
-            const parsed = JSON.parse(raw);
-            const commitRaw = typeof parsed.commit_sha === 'string' ? parsed.commit_sha : '';
-            const generatedRaw = typeof parsed.generated_at === 'string' ? parsed.generated_at : '';
-            const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : (0, i18n_1.formatMessage)(language, 'unknown');
-            const ms = generatedRaw ? Date.parse(generatedRaw) : NaN;
-            const ageDays = Number.isFinite(ms) ? Math.floor((Date.now() - ms) / 86400000) : NaN;
-            const ageText = Number.isFinite(ageDays) ? (0, i18n_1.formatMessage)(language, ageDays === 1 ? 'ageDay' : 'ageDays', { n: ageDays }) : (0, i18n_1.formatMessage)(language, 'unknown');
+        // Show the baseline's commit and age in the report (issue #117), and tell later steps the same
+        // (#113). An empty baseline has neither, so the line is left out.
+        const facts = baselineFacts(baseline);
+        core.setOutput('baseline-source', baseline.source);
+        core.setOutput('baseline-commit', facts.commit);
+        core.setOutput('baseline-generated-at', facts.generatedAt);
+        core.setOutput('baseline-age-days', facts.ageDays === undefined ? '' : String(facts.ageDays));
+        if ((0, baseline_1.isRealBaseline)(baseline.source)) {
+            const commit = facts.commit ? facts.commit.replace(/[`*_[\]]/g, '\\$&') : (0, i18n_1.formatMessage)(language, 'unknown');
+            const ageText = facts.ageDays === undefined ? (0, i18n_1.formatMessage)(language, 'unknown') : (0, i18n_1.formatMessage)(language, facts.ageDays === 1 ? 'ageDay' : 'ageDays', { n: facts.ageDays });
             let line = (0, i18n_1.formatMessage)(language, 'baselineMetaLine', { commit, ageText });
-            if (Number.isFinite(ageDays) && ageDays > 7) {
+            if (facts.ageDays !== undefined && facts.ageDays > 7) {
                 line += (0, i18n_1.formatMessage)(language, 'baselineStaleHint');
             }
             baseline.note = baseline.note ? `${baseline.note}\n\n${line}` : line;
         }
-        catch {
-            // Not valid JSON or unreadable: leave it for core to report.
-        }
+        core.info(`Baseline: ${baseline.source}${facts.commit ? ` (commit ${facts.commit.substring(0, 7)})` : ''}, at ${baseline.path}.`);
+        phases.start('Measurement');
         core.info(`Running Soroban Budget Guard Core against ${baseline.path}`);
         let output = '';
         let errorOutput = '';
@@ -51640,21 +51854,20 @@ async function run() {
         if (exitCode !== 0 && exitCode !== 1) {
             core.setOutput('result', 'error');
             core.setOutput('regression_detected', 'false');
-            core.setOutput('result', 'error');
+            (0, snapshot_output_1.setSnapshotOutputs)();
             const detail = errorOutput.trim() || 'no error output';
-            await failRun(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
+            phases.start('Report');
             // The same note as the comment, never core's stderr: it can contain the RPC URL.
             const details = { commitSha: github.context.sha, coreVersion };
-            const failedReport = teamText((0, comment_1.failedRunComment)(exitCode, details, commentId, language), 'failed');
+            const failedReport = teamText((0, comment_1.failedRunComment)(exitCode, details, commentId, language, badge), 'failed');
             await writeSummary(failedReport);
             writeReportFile(reportPath, failedReport);
             (0, report_file_1.writeReportFile)(reportFolder, failedReport);
-            // A part of a combined report: the combining job writes the comment (#212).
             if (partName) {
+                // A part of a combined report: the combining job writes the comment (#212).
                 (0, combine_1.writePart)(partName, 'failed', failedReport);
-                return;
             }
-            if (!fork) {
+            else if (!fork) {
                 try {
                     await (0, comment_1.upsertReportComment)(token, (0, comment_1.boundCommentBody)(failedReport, ''), commentId);
                 }
@@ -51662,8 +51875,14 @@ async function run() {
                     (0, permissions_1.warnPermission)(e, 'update the PR comment', 'comment', token, features);
                 }
             }
+            // The result is the last line of the log, after every group is closed.
+            await finish(phases);
+            await failRun(`${(0, status_1.statusText)('run-failed', language)} soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
             return;
         }
+        // Set before anything else can fail, so a later step gets the snapshot even when commenting or
+        // saving fails below; core has finished writing it.
+        (0, snapshot_output_1.setSnapshotOutputs)(snapshotPath);
         if (errorOutput.trim()) {
             core.info(errorOutput.trim());
         }
@@ -51678,12 +51897,11 @@ async function run() {
         if (measured !== undefined) {
             core.setOutput('functions_measured', String(measured));
         }
-        core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
+        core.info(`Core exited with ${exitCode}.`);
+        phases.start('Report');
         // With execute, exit 1 can also mean a call failed on the network; the report says which.
-        const failedBadge = execute ? 'Check%20Failed' : 'Regression%20Detected';
-        const badgeUrl = hasRegression
-            ? `https://img.shields.io/badge/BudgetGate-${failedBadge}-red`
-            : 'https://img.shields.io/badge/BudgetGate-Passing-success';
+        const status = (0, status_1.runStatus)(exitCode, execute);
+        const header = (0, status_1.statusHeader)(status, badge, (0, comment_1.commentHeading)(commentId, language), language);
         // Override label: a trusted maintainer can accept a regression on a pull request.
         let acceptedOverride = false;
         let acceptedBy = '';
@@ -51796,7 +52014,7 @@ async function run() {
         const teamResult = hasRegression && !acceptedOverride ? 'failing' : 'passing';
         // One footer, so the comment and the job summary show the same time.
         const footer = (0, comment_1.commentFooter)(details, language);
-        const report = teamText(`${(0, comment_1.commentMarker)(commentId)}\n${(0, comment_1.commentHeading)(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${(0, comment_text_1.noMentions)(output)}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
+        const report = teamText(`${(0, comment_1.commentMarker)(commentId)}\n${header}\n\n${note}${(0, comment_text_1.noMentions)(output)}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
         const { foldable, visibleNotes } = splitCoreOutput((0, comment_text_1.noMentions)(output));
         const foldableLineCount = foldable ? foldable.split('\n').length : 0;
         const shouldCollapse = Boolean(foldable) &&
@@ -51814,7 +52032,7 @@ async function run() {
             const notesPrefix = visibleNotes ? `${visibleNotes}\n\n` : '';
             commentOutput = `${notesPrefix}${foldSummaryLine}\n\n<details>\n<summary>Full report (${foldableLineCount} lines)</summary>\n\n${foldable}\n\n</details>`;
         }
-        const commentReport = teamText(`${(0, comment_1.commentMarker)(commentId)}\n${(0, comment_1.commentHeading)(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${commentOutput}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
+        const commentReport = teamText(`${(0, comment_1.commentMarker)(commentId)}\n${header}\n\n${note}${commentOutput}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
         // The job summary shows the report on every run, including where a comment cannot be posted.
         await writeSummary(report);
         writeReportFile(reportPath, report);
@@ -51826,7 +52044,7 @@ async function run() {
         // Optional Checks API report (#133).
         if (checkName && token && !fork) {
             const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
-            const hasBaseline = !baseline.note?.includes('No baseline found');
+            const hasBaseline = (0, baseline_1.isRealBaseline)(baseline.source);
             const conclusion = !hasBaseline ? 'neutral' : (hasRegression ? 'failure' : 'success');
             const octokit = github.getOctokit(token);
             try {
@@ -51911,6 +52129,7 @@ async function run() {
             }
             // A bad baseline would affect every later pull request, so the snapshot is checked first
             // (#199). This run's result is already decided and does not change.
+            phases.start('Saving');
             const isMergeGroup = github.context.eventName === 'merge_group' || Boolean(github.context.payload.merge_group);
             const snapshotCheck = (0, snapshot_1.checkSnapshotFile)(snapshotPath);
             const saving = !isMergeGroup && shouldSaveBaseline(saveOn, baselineBranchList);
@@ -51922,6 +52141,7 @@ async function run() {
                 if (before !== undefined && snapshotCheck.functions < before * snapshot_1.FEWER_FUNCTIONS_SHARE) {
                     core.warning(`The snapshot ${snapshotPath} has ${snapshotCheck.functions} function${snapshotCheck.functions === 1 ? '' : 's'}, the baseline had ${before}. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.`);
                 }
+                core.info(`Saving ${snapshotPath} as the baseline, because event ${github.context.eventName || 'push'} on ${(github.context.ref || '').replace('refs/heads/', '')} is in save-on and baseline-branches.`);
                 await (0, baseline_1.saveBaseline)(snapshotPath, scope);
                 if (historyBranch && isDefaultBranchPush()) {
                     try {
@@ -51947,6 +52167,15 @@ async function run() {
         // An accepted regression passes the step, so its result is pass; regression_accepted says why.
         core.setOutput('result', regressionFailed ? 'regression' : 'pass');
         core.setOutput('regression_accepted', String(hasRegression && acceptedOverride));
+        await finish(phases);
+        // require-baseline (#113): a protected branch must not pass without a real comparison. The
+        // report is already posted, so it says why.
+        if (requireBaseline && !(0, baseline_1.isRealBaseline)(baseline.source)) {
+            core.setOutput('result', 'error');
+            const msg = `require-baseline is true, but there was no baseline to compare against (baseline-source ${baseline.source}). Run the workflow on the default branch to save one, or commit ${baselinePath}.`;
+            await failRun(msg, msg, 'BudgetGate: no baseline');
+            return;
+        }
         if (regressionFailed) {
             const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
             const fnPrefix = comparedCount !== null
@@ -51955,9 +52184,7 @@ async function run() {
             const annotationSummary = execute
                 ? `${fnPrefix}resource cost regression or failed call execution detected. See the PR comment or job summary for the full report.`
                 : `${fnPrefix}resource cost regression detected. See the PR comment or job summary for the full report.`;
-            const msg = execute
-                ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
-                : 'Resource cost regression detected! Check the PR comment for details.';
+            const msg = `${(0, status_1.statusText)(status, language)} See the report in the PR comment or the job summary.`;
             if (failOnRegression) {
                 await failRun(msg, annotationSummary, 'BudgetGate regression', fixturePath || undefined);
             }
@@ -51967,8 +52194,17 @@ async function run() {
                 core.warning(`${msg} Not failing the step, because fail-on-regression is false.`);
             }
         }
+        else if (hasRegression) {
+            core.info(`${(0, status_1.statusText)(status, language)} Accepted with the label ${overrideLabel}.`);
+        }
+        else {
+            core.info((0, status_1.statusText)(status, language));
+        }
     }
     catch (error) {
+        // A step that fails in the middle of a phase still closes its group, so the error is the last
+        // line and is not hidden inside a collapsed group.
+        await finish(phases);
         // Invalid inputs and any other failure before or after core ran: the result is still set.
         core.setOutput('result', 'error');
         // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
@@ -51978,6 +52214,90 @@ async function run() {
         }
         await failRun(msg, msg, 'BudgetGate failed');
     }
+}
+
+
+/***/ },
+
+/***/ 95761
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.SNAPSHOT_OUTPUTS = void 0;
+exports.snapshotFacts = snapshotFacts;
+exports.setSnapshotOutputs = setSnapshotOutputs;
+const core = __importStar(__nccwpck_require__(37484));
+const fs = __importStar(__nccwpck_require__(79896));
+const path = __importStar(__nccwpck_require__(16928));
+// The snapshot outputs (#112), in the order action.yml lists them. The number of functions is
+// functions_measured, which run() already sets.
+exports.SNAPSHOT_OUTPUTS = ['snapshot-path', 'snapshot-commit', 'snapshot-network', 'snapshot-schema-version'];
+// snapshotFacts reads what a later step needs to know about a snapshot without opening it. A
+// field the file does not have, or a file that is not a snapshot, gives empty strings: core has
+// already read it by then, so this never fails the run.
+function snapshotFacts(file) {
+    const facts = { 'snapshot-path': path.resolve(file), 'snapshot-commit': '', 'snapshot-network': '', 'snapshot-schema-version': '' };
+    try {
+        const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (typeof data !== 'object' || data === null || Array.isArray(data))
+            return facts;
+        const { commit_sha: commit, network, schema_version: version } = data;
+        if (typeof commit === 'string')
+            facts['snapshot-commit'] = commit;
+        if (typeof network === 'string')
+            facts['snapshot-network'] = network;
+        if (typeof version === 'string')
+            facts['snapshot-schema-version'] = version;
+    }
+    catch {
+        // Unreadable or not JSON: only the path is known.
+    }
+    return facts;
+}
+// setSnapshotOutputs sets the snapshot outputs; with no file (core failed) every one is empty,
+// so a later step never picks up a snapshot from an earlier run. Each output is set by name, so
+// the action.yml test can match them against the outputs it declares.
+function setSnapshotOutputs(file) {
+    const facts = file ? snapshotFacts(file) : undefined;
+    core.setOutput('snapshot-path', facts ? facts['snapshot-path'] : '');
+    core.setOutput('snapshot-commit', facts ? facts['snapshot-commit'] : '');
+    core.setOutput('snapshot-network', facts ? facts['snapshot-network'] : '');
+    core.setOutput('snapshot-schema-version', facts ? facts['snapshot-schema-version'] : '');
 }
 
 
@@ -52183,6 +52503,81 @@ async function staleFixtureNote(token, fixturePath) {
         return '';
     core.info(`This pull request changes ${rust.length} Rust file(s) but not the committed fixture ${tracked}.`);
     return `> **The new code was probably not measured:** this pull request changes Rust files, but the fixture \`${tracked}\` is committed and unchanged. It still calls the contracts it names, which were deployed from earlier code, so a change to the code does not show here. To measure each commit's own code, build and deploy the contracts in the workflow and write the fixture there: see [Measure each commit's contract code](${exports.MEASURE_EACH_COMMIT_URL}). Set \`stale-fixture-note: false\` to hide this note.`;
+}
+
+
+/***/ },
+
+/***/ 65565
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.STATUS = void 0;
+exports.runStatus = runStatus;
+exports.statusLabel = statusLabel;
+exports.statusText = statusText;
+exports.statusLine = statusLine;
+exports.badgeUrl = badgeUrl;
+exports.statusBadge = statusBadge;
+exports.statusHeader = statusHeader;
+const i18n_1 = __nccwpck_require__(23572);
+exports.STATUS = {
+    passing: { symbol: '✅', label: 'statusPassing', detail: 'statusPassingDetail', colour: 'success' },
+    regression: { symbol: '❌', label: 'statusRegression', detail: 'statusRegressionDetail', colour: 'red' },
+    'check-failed': { symbol: '❌', label: 'statusCheckFailed', detail: 'statusCheckFailedDetail', colour: 'red' },
+    'run-failed': { symbol: '⚠️', label: 'statusRunFailed', detail: 'statusRunFailedDetail', colour: 'lightgrey' },
+    skipped: { symbol: '⏭️', label: 'statusSkipped', detail: 'statusSkippedDetail', colour: 'lightgrey' },
+};
+// runStatus maps core's exit code to a status: 0 passes, 1 is a regression (with execute, it can
+// also be a call that failed on the network), anything else is a failed run.
+function runStatus(exitCode, execute) {
+    if (exitCode === 0)
+        return 'passing';
+    if (exitCode === 1)
+        return execute ? 'check-failed' : 'regression';
+    return 'run-failed';
+}
+// statusLabel is the word for the result, e.g. "Regression detected".
+function statusLabel(status, language) {
+    return (0, i18n_1.formatMessage)(language, exports.STATUS[status].label);
+}
+function words(status, language) {
+    return {
+        name: (0, i18n_1.formatMessage)(language, 'statusName'),
+        label: statusLabel(status, language),
+        detail: (0, i18n_1.formatMessage)(language, exports.STATUS[status].detail),
+    };
+}
+// statusText is the plain sentence for the log and annotations, e.g.
+// "Budget Gate: Regression detected: a function costs more than the baseline allows."
+function statusText(status, language) {
+    const { name, label, detail } = words(status, language);
+    return `${name}: ${label}: ${detail}`;
+}
+// statusLine is the first visible line of the comment and the summary, so it is what email
+// notifications and comment previews show.
+function statusLine(status, language) {
+    const { name, label, detail } = words(status, language);
+    return `**${exports.STATUS[status].symbol} ${name}: ${label}**: ${detail}`;
+}
+// badgeUrl is the shields.io image for a status. It is only shown when the status-badge input asks
+// for it: by default the report loads nothing from another site.
+function badgeUrl(status, language) {
+    const text = (v) => encodeURIComponent(v).replace(/-/g, '--');
+    return `https://img.shields.io/badge/BudgetGate-${text(statusLabel(status, language))}-${exports.STATUS[status].colour}`;
+}
+// statusBadge is the badge as Markdown. Its alt text states the result for screen readers and for
+// places where the image is blocked.
+function statusBadge(status, language) {
+    const { name, label } = words(status, language);
+    return `![${name}: ${label}](${badgeUrl(status, language)})`;
+}
+// statusHeader is the top of every report: the status line, the title, then the badge if asked for.
+// heading is the report title (commentHeading, which names the report when comment-id is set).
+function statusHeader(status, badge, heading, language) {
+    return `${statusLine(status, language)}\n\n${heading}${badge ? `\n\n${statusBadge(status, language)}` : ''}`;
 }
 
 

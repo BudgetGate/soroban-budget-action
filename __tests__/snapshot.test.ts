@@ -124,7 +124,7 @@ describe('saving the snapshot', () => {
     await run();
 
     expect(mockSaveCache).not.toHaveBeenCalled();
-    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression'));
+    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression/i));
   });
 
   it('saves a snapshot with far fewer functions than the baseline, with a warning naming the numbers', async () => {

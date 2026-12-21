@@ -161,6 +161,8 @@ jobs:
 | `regression-label` | No | — (off) | Label added to a pull request on a regression and removed when it passes. |
 | `issue-on-regression` | No | `false` | `true` opens or updates an issue on a regression during a default-branch push. |
 | `check-name` | No | — (off) | Name of a check run to create on the measured commit with the report. |
+| `status-badge` | No | `false` | `true` adds an `img.shields.io` badge of the result under the report's title, with the result as its alt text. By default the report loads nothing from another site: the result is the first line of the comment, in words with a symbol (✅ Passing, ❌ Regression detected, ❌ Check failed with `execute`, ⚠️ Run failed, ⏭️ Skipped), in the report's `language`, so it also shows in email notifications and to screen readers. Any value other than `true` or `false` fails the step. |
+| `require-baseline` | No | `false` | `true` fails the step (`result` `error`) when there is no real baseline to compare against (`baseline-source` `none` or `unusable`), after the report is posted, so a protected branch cannot pass without a comparison. Any value other than `true` or `false` fails the step. |
 | `max-delta-pct` | No | — (core's default, 10) | Passed to core as `--max-delta-pct`: the largest increase of any metric, in percent, that is not a regression. `0` turns it off. |
 | `cap-warning-pct` | No | — (core's default, 80) | Passed to core as `--cap-warning-pct`: the share of a network limit, in percent, at which core warns. `0` turns it off. |
 | `fail-on-cap-warning` | No | — (off) | `true` passes `--fail-on-cap-warning`, so a cap warning fails the step like a regression. |
@@ -210,6 +212,14 @@ Inputs are checked before anything is downloaded or run. `binary-version` must b
 | `report-path` | Path of a Markdown file with the same report as the job summary. When core could not compare, it holds the failed-run note, never core's error output (it can contain the RPC URL). The file is UTF-8, has `\n` line endings and ends with one newline. It is in the runner's temporary folder (or `report-dir`), outside the checkout, so it cannot be committed by accident. Each step gets its own file name. Empty when the Action stopped before core ran. |
 | `part-path` | With `part-name`: the part file to upload as an artifact for the combining job. |
 | `benchmark-path` | Absolute path of the file written for `benchmark-path`. Empty when the input is off, when core could not compare, or when the snapshot could not be read (a warning). |
+| `baseline-source` | Where the baseline came from: `file` (`baseline-path` as it is), `base-commit` (a committed `baseline-path`, read from the pull request's base commit), `release` (`baseline-release`), `cache` (cached for the base commit), `cache-other-commit` (the newest cached baseline of another commit; deltas include changes between the two), `history` (a snapshot from `history-file` on `history-branch`, after the cache had none), `none` (no baseline: every function is new) or `unusable` (one was found, but its `schema_version` is not `1.0` or `2.0`: every function is new). The report's note says the same. `baseline_found` is `"false"` exactly when this is `none` or `unusable`. Empty when the run failed before looking. |
+| `baseline-commit` | The commit the baseline was measured at: the `commit_sha` it records, else the commit in its cache key or history entry. Empty when unknown. |
+| `baseline-generated-at` | When the baseline was measured (its `generated_at`). Empty when it does not record a time. |
+| `baseline-age-days` | Whole days since `baseline-generated-at`. Empty when that is empty. |
+| `snapshot-path` | Absolute path of the snapshot that was compared: `.budgetgate/snapshot-<scope>.json` measured from `fixture-path`, or the `new-path` file. Set as soon as core finishes, on a pass and on a regression, before the comment and the baseline are written, so a later failure leaves it set. Empty when core failed. Its number of functions is `functions_measured`. |
+| `snapshot-commit` | The `commit_sha` that snapshot records. Empty when it has none or core failed. |
+| `snapshot-network` | The `network` that snapshot records. Empty when it has none or core failed. |
+| `snapshot-schema-version` | The `schema_version` of that snapshot. Empty when core failed. |
 
 Outputs are a stable interface: a name or value listed here is not renamed or removed in a patch or minor release. A change is made by adding a new output, listing the old one as deprecated in the CHANGELOG, and removing it no earlier than the next major release. [`examples/use-result.yml`](examples/use-result.yml) reads `result` in a later job:
 
@@ -320,6 +330,48 @@ Repositories that measure contracts in parallel jobs can post one comment for al
 - **Order and folding:** parts are ordered by name. Passing parts are folded in `<details>`, and the others are open.
 - **Missing parts:** a part named in `expected-parts` that has no file is shown as missing, not as a pass.
 - **Size:** when the comment would be longer than GitHub's 65,536 characters, passing parts lose their report first, keeping their heading and result. Then the other reports are cut to an equal share, each with a note that the full report is in that job's summary. The job summary uses the same rule with its 1 MiB limit.
+
+### Requiring a real comparison
+
+A report against no baseline passes, with every function new. To fail instead, for example on a release branch, set `require-baseline: true`; or act on the outputs yourself:
+
+```yaml
+    - name: Run Budget Gate
+      id: budget
+      uses: BudgetGate/soroban-budget-action@v0.2.4
+      with:
+        fixture-path: budget/fixture.json
+        binary-version: '0.2.8'
+    - name: Refuse a stale or missing baseline
+      if: steps.budget.outputs.baseline-source == 'none' || steps.budget.outputs.baseline-source == 'unusable' || steps.budget.outputs.baseline-source == 'cache-other-commit'
+      run: |
+        echo "::error::No baseline from the base commit (baseline-source ${{ steps.budget.outputs.baseline-source }})"
+        exit 1
+```
+
+### Using the snapshot in later steps
+
+The snapshot is the measured cost of every function at this commit. Give the Action step an `id` to read its outputs. Quote the path in shell steps: it can contain spaces, and it is a Windows path on Windows runners.
+
+Keep it as an artifact, for example to look at a pull request's numbers after the run:
+
+```yaml
+    - name: Run Budget Gate
+      id: budget
+      uses: BudgetGate/soroban-budget-action@v0.2.4
+      with:
+        fixture-path: budget/fixture.json
+        binary-version: '0.2.8'
+    - uses: actions/upload-artifact@v7
+      if: always() && steps.budget.outputs.snapshot-path != ''
+      with:
+        name: budget-snapshot-${{ steps.budget.outputs.snapshot-commit }}
+        path: ${{ steps.budget.outputs.snapshot-path }}
+```
+
+Compare two branches by hand: download the artifacts of two runs, say `main.json` and `feature.json`, and run core on them with `budget-core --baseline main.json --new feature.json`. It prints the same table as the comment and exits `1` on a regression.
+
+Open it in the [dashboard](https://budgetgate-dashboard.vercel.app/): it reads a single snapshot as well as a history, from a URL. Serve the downloaded file over `http://localhost` (for example `npx http-server --cors` in its folder) and enter that URL as the data source.
 
 ## Examples
 

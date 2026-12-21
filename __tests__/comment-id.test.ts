@@ -37,7 +37,7 @@ describe('comment-id', () => {
 
     expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
       issue_number: 123,
-      body: expect.stringMatching(/^<!-- budgetgate-report:contract-a -->\n### 📊 Soroban Resource Budget Report: contract-a\n/),
+      body: expect.stringMatching(/^<!-- budgetgate-report:contract-a -->\n\*\*✅ Budget Gate: Passing\*\*: no regression against the baseline\.\n\n### 📊 Soroban Resource Budget Report: contract-a\n/),
     }));
     expect(mockUpdateComment).not.toHaveBeenCalled();
   });
@@ -130,7 +130,7 @@ describe('comment-id', () => {
   it('uses the comment-id marker and heading in the failed-run comment', () => {
     const text = failedRunComment(2, { commitSha: 'abcdef123456' }, 'contract-a');
 
-    expect(text.startsWith('<!-- budgetgate-report:contract-a -->\n### 📊 Soroban Resource Budget Report: contract-a\n')).toBe(true);
+    expect(text.startsWith('<!-- budgetgate-report:contract-a -->\n**⚠️ Budget Gate: Run failed**: soroban-budget-core did not produce a report.\n\n### 📊 Soroban Resource Budget Report: contract-a\n')).toBe(true);
     expect(text).toContain('**The latest run failed:**');
   });
 
@@ -172,7 +172,7 @@ describe('comment-id', () => {
     await run();
 
     const file = fs.readFileSync('budgetgate-report.md', 'utf8');
-    expect(file.startsWith('<!-- budgetgate-report -->\n### 📊 Soroban Resource Budget Report\n')).toBe(true);
+    expect(file.startsWith('<!-- budgetgate-report -->\n**✅ Budget Gate: Passing**: no regression against the baseline.\n\n### 📊 Soroban Resource Budget Report\n')).toBe(true);
     expect(file).toContain('| f | 123 |');
   });
 
@@ -183,7 +183,7 @@ describe('comment-id', () => {
     await run();
 
     const file = fs.readFileSync('budgetgate-report.md', 'utf8');
-    expect(file.startsWith('<!-- budgetgate-report:contract-a -->\n### 📊 Soroban Resource Budget Report: contract-a\n')).toBe(true);
+    expect(file.startsWith('<!-- budgetgate-report:contract-a -->\n**⚠️ Budget Gate: Run failed**: soroban-budget-core did not produce a report.\n\n### 📊 Soroban Resource Budget Report: contract-a\n')).toBe(true);
     expect(file).toContain('**The latest run failed:**');
   });
 });

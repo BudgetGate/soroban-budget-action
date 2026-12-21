@@ -48,7 +48,7 @@ describe('keeping the PR comment inside GitHub\'s limit', () => {
 
     expect(mockCreateComment.mock.calls[0][0].body.length).toBeLessThanOrEqual(COMMENT_LIMIT);
     expect(mockSetOutput).toHaveBeenCalledWith('regression_detected', 'true');
-    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringContaining('regression'));
+    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/regression/i));
   });
 
   it('updates the existing comment in place with the truncated body', async () => {

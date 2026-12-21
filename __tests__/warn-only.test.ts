@@ -34,10 +34,10 @@ describe('fail-on-regression', () => {
 
     await run();
 
-    expect(comment()).toContain('Regression%20Detected');
+    expect(comment()).toContain('**❌ Budget Gate: Regression detected**: a function costs more than the baseline allows.');
     expect(comment()).toContain(NOTE);
     expect(mockSummary.addRaw).toHaveBeenCalledWith(expect.stringContaining(NOTE));
-    expect(core.warning).toHaveBeenCalledWith('Resource cost regression detected! Check the PR comment for details. Not failing the step, because fail-on-regression is false.');
+    expect(core.warning).toHaveBeenCalledWith('Budget Gate: Regression detected: a function costs more than the baseline allows. See the report in the PR comment or the job summary. Not failing the step, because fail-on-regression is false.');
     expect(core.error).not.toHaveBeenCalled();
   });
 

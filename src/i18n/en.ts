@@ -26,6 +26,17 @@ export interface ReportMessages {
   ageDay: string;
   ageDays: string;
   unknown: string;
+  statusName: string;
+  statusPassing: string;
+  statusPassingDetail: string;
+  statusRegression: string;
+  statusRegressionDetail: string;
+  statusCheckFailed: string;
+  statusCheckFailedDetail: string;
+  statusRunFailed: string;
+  statusRunFailedDetail: string;
+  statusSkipped: string;
+  statusSkippedDetail: string;
 }
 
 export const en: ReportMessages = {
@@ -63,4 +74,17 @@ export const en: ReportMessages = {
   ageDay: '{n} day',
   ageDays: '{n} days',
   unknown: 'unknown',
+  // The result of a run, worded once (#151): the comment, the summary, the log and the annotation
+  // all take their words from here.
+  statusName: 'Budget Gate',
+  statusPassing: 'Passing',
+  statusPassingDetail: 'no regression against the baseline.',
+  statusRegression: 'Regression detected',
+  statusRegressionDetail: 'a function costs more than the baseline allows.',
+  statusCheckFailed: 'Check failed',
+  statusCheckFailedDetail: 'a function costs more than the baseline allows, or a call failed when executed on the network.',
+  statusRunFailed: 'Run failed',
+  statusRunFailedDetail: 'soroban-budget-core did not produce a report.',
+  statusSkipped: 'Skipped',
+  statusSkippedDetail: 'this commit was not measured.',
 };

@@ -4,7 +4,7 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
-import { measurementScope, resolveBaseline, saveBaseline } from './baseline';
+import { Baseline, isRealBaseline, measurementScope, resolveBaseline, saveBaseline } from './baseline';
 import { boundCommentBody, CommentDetails, commentFooter, commentHeading, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, skippedRunComment, updateExistingSkippedComment, upsertReportComment, validateCommentId } from './comment';
 import { formatMessage, resolveLanguage } from './i18n';
 import { rejectPullRequestFile, trackedPath } from './committed-files';
@@ -18,6 +18,9 @@ import { Feature, forkPullRequest, requiredPermissions, warnPermission } from '.
 import { staleFixtureNote } from './stale-fixture';
 import { writeBenchmark } from './benchmark';
 import { parsePartName, runCombine, writePart } from './combine';
+import { debugInputs, Phases } from './phases';
+import { setSnapshotOutputs } from './snapshot-output';
+import { runStatus, statusHeader, statusText } from './status';
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -145,6 +148,46 @@ export function parseFailOnRegression(value: string): boolean {
   if (v === '' || v === 'true') return true;
   if (v === 'false') return false;
   throw new Error(`fail-on-regression must be true or false, not ${JSON.stringify(value)}`);
+}
+
+// baselineFacts reads the commit and the measurement time a baseline records. The report's
+// baseline line and the baseline-* outputs both come from it, so they cannot disagree (#113). A
+// commit_sha of "dynamic" (snapshots made before core recorded commits) counts as unknown.
+export function baselineFacts(baseline: Baseline, now = Date.now()): { commit: string; generatedAt: string; ageDays?: number } {
+  let parsed: { commit_sha?: unknown; generated_at?: unknown } = {};
+  try {
+    parsed = JSON.parse(fs.readFileSync(baseline.path, 'utf8'));
+  } catch {
+    // Not valid JSON or unreadable: core reports it.
+  }
+  const recorded = typeof parsed?.commit_sha === 'string' && parsed.commit_sha !== 'dynamic' ? parsed.commit_sha : '';
+  const generatedAt = typeof parsed?.generated_at === 'string' ? parsed.generated_at : '';
+  const ms = generatedAt ? Date.parse(generatedAt) : NaN;
+  return {
+    commit: recorded || baseline.commit || '',
+    generatedAt: Number.isFinite(ms) ? generatedAt : '',
+    ageDays: Number.isFinite(ms) ? Math.floor((now - ms) / 86400000) : undefined,
+  };
+}
+
+// Every input the Action reads, for the debug log (#148). A test keeps it equal to action.yml's.
+export const INPUT_NAMES = [
+  'github-token', 'baseline-path', 'new-path', 'fixture-path', 'rpc-url', 'binary-path', 'binary-version', 'execute',
+  'fail-on-regression', 'stale-fixture-note', 'benchmark-path', 'part-name', 'combine-parts', 'expected-parts', 'report-dir',
+  'comment-header', 'comment-header-file', 'comment-footer', 'comment-footer-file', 'history-branch', 'history-file',
+  'history-limit', 'comment-id', 'post-comment', 'report-path', 'pr-number', 'badge', 'trend-chart', 'verify-attestation',
+  'working-directory', 'save-on', 'baseline-branches', 'baseline-release', 'override-label', 'comment', 'regression-label',
+  'issue-on-regression', 'check-name', 'status-badge', 'require-baseline', 'allow-unsafe-event', 'skip', 'language',
+  'max-delta-pct', 'cap-warning-pct', 'fail-on-cap-warning', 'max-cpu-increase', 'max-read-bytes-increase',
+  'max-write-bytes-increase', 'max-read-entries-increase', 'max-write-entries-increase', 'annotations', 'collapse-report',
+] as const;
+
+// finish closes the log's groups and adds the timing table, so the result is the last line and
+// is outside every group. Every way out of a run that measured calls it.
+async function finish(phases: Phases): Promise<void> {
+  phases.end();
+  const table = phases.table();
+  if (table) await writeSummary(table);
 }
 
 function writeReportFile(reportPath: string, report: string): void {
@@ -371,6 +414,7 @@ export async function checkUnsafeEvent(execute: boolean, allowUnsafeEvent: boole
 }
 
 export async function run(): Promise<void> {
+  const phases = new Phases();
   // Set once part-name is read, so a run that stops later still leaves a failed part (#212).
   let partName = '';
   // Default to false so any early failure leaves regression_detected defined.
@@ -448,6 +492,8 @@ export async function run(): Promise<void> {
     }
     const checkName = core.getInput('check-name');
     const execute = parseExecute(core.getInput('execute'));
+    const requireBaseline = parseBooleanInput('require-baseline', core.getInput('require-baseline'));
+    const badge = parseBooleanInput('status-badge', core.getInput('status-badge'));
     const benchmarkPath = core.getInput('benchmark-path').trim();
     const staleFixtureCheck = core.getInput('stale-fixture-note').trim().toLowerCase() !== 'false';
     const failOnRegression = parseFailOnRegression(core.getInput('fail-on-regression'));
@@ -499,6 +545,9 @@ export async function run(): Promise<void> {
       process.chdir(resolved);
       core.info(`Working directory: ${resolved}`);
     }
+    debugInputs(INPUT_NAMES);
+    const eventPr = github.context.payload.pull_request;
+    core.debug(`event ${github.context.eventName || '(none)'} on ${github.context.ref || '(no ref)'} at ${github.context.sha || '(no sha)'}${eventPr ? `, pull request #${eventPr.number} with base ${eventPr.base?.sha ?? '(unknown)'}` : `, previous commit ${github.context.payload.before || '(unknown)'}`}`);
     if (execute && !fixturePath) {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
@@ -510,7 +559,7 @@ export async function run(): Promise<void> {
       core.info('Skipping measurement (skip: true).');
       const sha = (github.context.sha || 'unknown').substring(0, 7);
       const summaryLine = formatMessage(language, 'skippedSummaryLine', { sha });
-      const skippedComment = skippedRunComment({ commitSha: github.context.sha }, commentId, language);
+      const skippedComment = skippedRunComment({ commitSha: github.context.sha }, commentId, language, badge);
       await writeSummary(`${summaryLine}\n\n${skippedComment}`);
       writeReportFile(reportPath, skippedComment);
       if (github.context.payload.pull_request && token) {
@@ -532,7 +581,8 @@ export async function run(): Promise<void> {
       // Never trust comments or a heading coming from the artifact: strip any HTML comments and
       // add our own marker and heading for this comment id.
       const withoutComments = text.replace(/<!--[\s\S]*?-->/g, '');
-      const cleaned = withoutComments.replace(/^\s*### 📊 Soroban Resource Budget Report(?:: [A-Za-z0-9._-]+)?\s*\n?/, '').trim();
+      // The status line (#151) comes before the heading, so the first heading line is removed wherever it is.
+      const cleaned = withoutComments.replace(/^[ \t]*### 📊 Soroban Resource Budget Report(?:: [A-Za-z0-9._-]+)?[ \t]*\n?/m, '').trim();
       if (!cleaned) {
         throw new Error(`report file ${reportPath} has no report text`);
       }
@@ -553,13 +603,18 @@ export async function run(): Promise<void> {
       }
     }
 
+    phases.start('Download core');
     // Default binary-version comes from action.yml (0.2.8, the tested core).
     // Download binary if version is specified
     const useRelease = Boolean(binaryVersion && !binaryPath);
     if (useRelease) {
+      core.info(`Downloading core ${binaryVersion}, because binary-version is set and binary-path is not.`);
       binaryPath = await downloadCore(binaryVersion, { verifyAttestation: verifyAttestationEnabled, githubToken: token });
     } else if (!binaryPath) {
       binaryPath = './budget-core';
+      core.info('Using ./budget-core, because neither binary-path nor binary-version is set.');
+    } else {
+      core.info(`Using ${binaryPath} from binary-path.`);
     }
 
     if (!useRelease) {
@@ -579,7 +634,9 @@ export async function run(): Promise<void> {
     } catch {
       coreVersion = 'unknown';
     }
+    core.info(`Core version: ${coreVersion}`);
 
+    phases.start('Baseline');
     // Only in `always` mode is the comment certain to be rewritten by this run; in the other modes
     // the note could stay on a comment this run leaves alone.
     if (github.context.payload.pull_request && commentMode === 'always' && !fork && !partName) {
@@ -590,24 +647,25 @@ export async function run(): Promise<void> {
     const baseline = await resolveBaseline(baselinePath, token, scope, releaseBaseline, language, { branch: historyBranch, file: historyFile });
     // Known for certain once the baseline is resolved, so it is set on every path from here (#110).
     core.setOutput('baseline_found', String(!baseline.empty));
-    // Show the baseline's commit and age in the report (issue #117). Invalid JSON is left for core.
-    try {
-      const raw = fs.readFileSync(baseline.path, 'utf8');
-      const parsed = JSON.parse(raw) as { commit_sha?: unknown; generated_at?: unknown };
-      const commitRaw = typeof parsed.commit_sha === 'string' ? parsed.commit_sha : '';
-      const generatedRaw = typeof parsed.generated_at === 'string' ? parsed.generated_at : '';
-      const commit = commitRaw ? commitRaw.replace(/[`*_[\]]/g, '\\$&') : formatMessage(language, 'unknown');
-      const ms = generatedRaw ? Date.parse(generatedRaw) : NaN;
-      const ageDays = Number.isFinite(ms) ? Math.floor((Date.now() - ms) / 86400000) : NaN;
-      const ageText = Number.isFinite(ageDays) ? formatMessage(language, ageDays === 1 ? 'ageDay' : 'ageDays', { n: ageDays }) : formatMessage(language, 'unknown');
+    // Show the baseline's commit and age in the report (issue #117), and tell later steps the same
+    // (#113). An empty baseline has neither, so the line is left out.
+    const facts = baselineFacts(baseline);
+    core.setOutput('baseline-source', baseline.source);
+    core.setOutput('baseline-commit', facts.commit);
+    core.setOutput('baseline-generated-at', facts.generatedAt);
+    core.setOutput('baseline-age-days', facts.ageDays === undefined ? '' : String(facts.ageDays));
+    if (isRealBaseline(baseline.source)) {
+      const commit = facts.commit ? facts.commit.replace(/[`*_[\]]/g, '\\$&') : formatMessage(language, 'unknown');
+      const ageText = facts.ageDays === undefined ? formatMessage(language, 'unknown') : formatMessage(language, facts.ageDays === 1 ? 'ageDay' : 'ageDays', { n: facts.ageDays });
       let line = formatMessage(language, 'baselineMetaLine', { commit, ageText });
-      if (Number.isFinite(ageDays) && ageDays > 7) {
+      if (facts.ageDays !== undefined && facts.ageDays > 7) {
         line += formatMessage(language, 'baselineStaleHint');
       }
       baseline.note = baseline.note ? `${baseline.note}\n\n${line}` : line;
-    } catch {
-      // Not valid JSON or unreadable: leave it for core to report.
     }
+    core.info(`Baseline: ${baseline.source}${facts.commit ? ` (commit ${facts.commit.substring(0, 7)})` : ''}, at ${baseline.path}.`);
+
+    phases.start('Measurement');
     core.info(`Running Soroban Budget Guard Core against ${baseline.path}`);
 
     let output = '';
@@ -649,29 +707,33 @@ export async function run(): Promise<void> {
     if (exitCode !== 0 && exitCode !== 1) {
       core.setOutput('result', 'error');
       core.setOutput('regression_detected', 'false');
-      core.setOutput('result', 'error');
+      setSnapshotOutputs();
       const detail = errorOutput.trim() || 'no error output';
-      await failRun(`soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
+      phases.start('Report');
       // The same note as the comment, never core's stderr: it can contain the RPC URL.
       const details: CommentDetails = { commitSha: github.context.sha, coreVersion };
-      const failedReport = teamText(failedRunComment(exitCode, details, commentId, language), 'failed');
+      const failedReport = teamText(failedRunComment(exitCode, details, commentId, language, badge), 'failed');
       await writeSummary(failedReport);
       writeReportFile(reportPath, failedReport);
       writeReportOutput(reportFolder, failedReport);
-      // A part of a combined report: the combining job writes the comment (#212).
       if (partName) {
+        // A part of a combined report: the combining job writes the comment (#212).
         writePart(partName, 'failed', failedReport);
-        return;
-      }
-      if (!fork) {
+      } else if (!fork) {
         try {
           await upsertReportComment(token, boundCommentBody(failedReport, ''), commentId);
         } catch (e) {
           warnPermission(e, 'update the PR comment', 'comment', token, features);
         }
       }
+      // The result is the last line of the log, after every group is closed.
+      await finish(phases);
+      await failRun(`${statusText('run-failed', language)} soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
       return;
     }
+    // Set before anything else can fail, so a later step gets the snapshot even when commenting or
+    // saving fails below; core has finished writing it.
+    setSnapshotOutputs(snapshotPath);
     if (errorOutput.trim()) {
       core.info(errorOutput.trim());
     }
@@ -687,13 +749,12 @@ export async function run(): Promise<void> {
     if (measured !== undefined) {
       core.setOutput('functions_measured', String(measured));
     }
-    core.info(hasRegression ? 'Regression found. Generating PR comment...' : 'No regression. Generating PR comment...');
+    core.info(`Core exited with ${exitCode}.`);
 
+    phases.start('Report');
     // With execute, exit 1 can also mean a call failed on the network; the report says which.
-    const failedBadge = execute ? 'Check%20Failed' : 'Regression%20Detected';
-    const badgeUrl = hasRegression
-      ? `https://img.shields.io/badge/BudgetGate-${failedBadge}-red`
-      : 'https://img.shields.io/badge/BudgetGate-Passing-success';
+    const status = runStatus(exitCode, execute);
+    const header = statusHeader(status, badge, commentHeading(commentId, language), language);
     // Override label: a trusted maintainer can accept a regression on a pull request.
     let acceptedOverride = false;
     let acceptedBy = '';
@@ -795,7 +856,7 @@ export async function run(): Promise<void> {
     const teamResult: RunResult = hasRegression && !acceptedOverride ? 'failing' : 'passing';
     // One footer, so the comment and the job summary show the same time.
     const footer = commentFooter(details, language);
-    const report = teamText(`${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${noMentions(output)}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
+    const report = teamText(`${commentMarker(commentId)}\n${header}\n\n${note}${noMentions(output)}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
     const { foldable, visibleNotes } = splitCoreOutput(noMentions(output));
     const foldableLineCount = foldable ? foldable.split('\n').length : 0;
     const shouldCollapse =
@@ -814,7 +875,7 @@ export async function run(): Promise<void> {
       const notesPrefix = visibleNotes ? `${visibleNotes}\n\n` : '';
       commentOutput = `${notesPrefix}${foldSummaryLine}\n\n<details>\n<summary>Full report (${foldableLineCount} lines)</summary>\n\n${foldable}\n\n</details>`;
     }
-    const commentReport = teamText(`${commentMarker(commentId)}\n${commentHeading(commentId, language)}\n\n![BudgetGate Status](${badgeUrl})\n\n${note}${commentOutput}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
+    const commentReport = teamText(`${commentMarker(commentId)}\n${header}\n\n${note}${commentOutput}${overrideNote}${historyBlock}\n\n${footer}`, teamResult);
 
       // The job summary shows the report on every run, including where a comment cannot be posted.
       await writeSummary(report);
@@ -828,7 +889,7 @@ export async function run(): Promise<void> {
     // Optional Checks API report (#133).
     if (checkName && token && !fork) {
       const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
-      const hasBaseline = !baseline.note?.includes('No baseline found');
+      const hasBaseline = isRealBaseline(baseline.source);
       const conclusion = !hasBaseline ? 'neutral' : (hasRegression ? 'failure' : 'success');
       const octokit = github.getOctokit(token);
       try {
@@ -906,6 +967,7 @@ export async function run(): Promise<void> {
       }
       // A bad baseline would affect every later pull request, so the snapshot is checked first
       // (#199). This run's result is already decided and does not change.
+      phases.start('Saving');
       const isMergeGroup = github.context.eventName === 'merge_group' || Boolean(github.context.payload.merge_group);
       const snapshotCheck = checkSnapshotFile(snapshotPath);
       const saving = !isMergeGroup && shouldSaveBaseline(saveOn, baselineBranchList);
@@ -916,6 +978,7 @@ export async function run(): Promise<void> {
         if (before !== undefined && snapshotCheck.functions < before * FEWER_FUNCTIONS_SHARE) {
           core.warning(`The snapshot ${snapshotPath} has ${snapshotCheck.functions} function${snapshotCheck.functions === 1 ? '' : 's'}, the baseline had ${before}. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.`);
         }
+        core.info(`Saving ${snapshotPath} as the baseline, because event ${github.context.eventName || 'push'} on ${(github.context.ref || '').replace('refs/heads/', '')} is in save-on and baseline-branches.`);
         await saveBaseline(snapshotPath, scope);
         if (historyBranch && isDefaultBranchPush()) {
           try {
@@ -942,6 +1005,17 @@ export async function run(): Promise<void> {
     core.setOutput('result', regressionFailed ? 'regression' : 'pass');
     core.setOutput('regression_accepted', String(hasRegression && acceptedOverride));
 
+    await finish(phases);
+
+    // require-baseline (#113): a protected branch must not pass without a real comparison. The
+    // report is already posted, so it says why.
+    if (requireBaseline && !isRealBaseline(baseline.source)) {
+      core.setOutput('result', 'error');
+      const msg = `require-baseline is true, but there was no baseline to compare against (baseline-source ${baseline.source}). Run the workflow on the default branch to save one, or commit ${baselinePath}.`;
+      await failRun(msg, msg, 'BudgetGate: no baseline');
+      return;
+    }
+
     if (regressionFailed) {
       const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
       const fnPrefix = comparedCount !== null
@@ -950,9 +1024,7 @@ export async function run(): Promise<void> {
       const annotationSummary = execute
         ? `${fnPrefix}resource cost regression or failed call execution detected. See the PR comment or job summary for the full report.`
         : `${fnPrefix}resource cost regression detected. See the PR comment or job summary for the full report.`;
-      const msg = execute
-        ? 'Resource cost regression detected, or a call failed when executed. Check the report for details.'
-        : 'Resource cost regression detected! Check the PR comment for details.';
+      const msg = `${statusText(status, language)} See the report in the PR comment or the job summary.`;
       if (failOnRegression) {
         await failRun(msg, annotationSummary, 'BudgetGate regression', fixturePath || undefined);
       } else {
@@ -960,9 +1032,16 @@ export async function run(): Promise<void> {
         // stays true, so a later step can still act on it.
         core.warning(`${msg} Not failing the step, because fail-on-regression is false.`);
       }
+    } else if (hasRegression) {
+      core.info(`${statusText(status, language)} Accepted with the label ${overrideLabel}.`);
+    } else {
+      core.info(statusText(status, language));
     }
 
   } catch (error) {
+    // A step that fails in the middle of a phase still closes its group, so the error is the last
+    // line and is not hidden inside a collapsed group.
+    await finish(phases);
     // Invalid inputs and any other failure before or after core ran: the result is still set.
     core.setOutput('result', 'error');
     // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
