@@ -4,7 +4,7 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
-import { Baseline, isRealBaseline, measurementScope, resolveBaseline, saveBaseline } from './baseline';
+import { Baseline, cleanupBaselineCache, isRealBaseline, measurementScope, parseBaselineCacheKeep, resolveBaseline, saveBaseline } from './baseline';
 import { boundCommentBody, CommentDetails, commentFooter, commentHeading, commentMarker, failedRunComment, markCommentInProgress, ownCommentMatcher, parsePrHistory, renderPrHistory, reportChanged, skippedRunComment, updateExistingSkippedComment, upsertReportComment, validateCommentId } from './comment';
 import { formatMessage, resolveLanguage } from './i18n';
 import { rejectPullRequestFile, trackedPath } from './committed-files';
@@ -21,7 +21,9 @@ import { writeBenchmark } from './benchmark';
 import { parsePartName, runCombine, writePart } from './combine';
 import { debugInputs, Phases } from './phases';
 import { setSnapshotOutputs } from './snapshot-output';
-import { runStatus, statusHeader, statusText } from './status';
+import { runStatus, RunStatus, statusHeader, statusText } from './status';
+import { commitStatusDescription, commitStatusState, writeCommitStatus } from './commit-status';
+import { redactSecrets, secretValues } from './redact';
 
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 export function isTruthy(value: string): boolean {
@@ -181,6 +183,7 @@ export const INPUT_NAMES = [
   'issue-on-regression', 'check-name', 'status-badge', 'require-baseline', 'allow-unsafe-event', 'skip', 'language',
   'max-delta-pct', 'cap-warning-pct', 'fail-on-cap-warning', 'max-cpu-increase', 'max-read-bytes-increase',
   'max-write-bytes-increase', 'max-read-entries-increase', 'max-write-entries-increase', 'annotations', 'collapse-report',
+  'baseline-cache-keep', 'status-context',
 ] as const;
 
 // finish closes the log's groups and adds the timing table, so the result is the last line and
@@ -420,6 +423,10 @@ export async function run(): Promise<void> {
   let partName = '';
   // Default to false so any early failure leaves regression_detected defined.
   core.setOutput('regression_detected', 'false');
+  // Secrets are filled in once rpc-url is read; catch may run before that.
+  let secrets: string[] = [];
+  let statusReporter: ((status: RunStatus, functionsMeasured?: number) => Promise<void>) | undefined;
+  let statusDisabled = false;
   const rawAnnotations = core.getInput('annotations');
   // action.yml gives 'true' as the default, so an empty value only comes from a caller that skips
   // the defaults (such as the unit tests) and means off.
@@ -466,11 +473,18 @@ export async function run(): Promise<void> {
     if (rpcUrl) {
       core.setSecret(rpcUrl);
     }
+    const signingKey = process.env.BUDGET_GATE_SECRET_KEY;
+    if (signingKey) {
+      core.setSecret(signingKey);
+    }
+    secrets = secretValues(rpcUrl);
     let binaryPath = core.getInput('binary-path');
     let binaryVersion = core.getInput('binary-version');
     const historyBranch = core.getInput('history-branch');
     const historyFile = validateHistoryFile(core.getInput('history-file') || HISTORY_FILE);
     const historyLimit = parseHistoryLimit(core.getInput('history-limit'));
+    const cacheKeep = parseBaselineCacheKeep(core.getInput('baseline-cache-keep'));
+    const statusContext = core.getInput('status-context').trim();
     const badgeEnabled = isTruthy(core.getInput('badge'));
     const trendEnabled = isTruthy(core.getInput('trend-chart'));
     const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation'));
@@ -515,6 +529,8 @@ export async function run(): Promise<void> {
     if (checkName) features.push('check');
     if (issueOnRegression) features.push('issue');
     if (historyBranch) features.push('history');
+    if (cacheKeep) features.push('cache');
+    if (statusContext) features.push('status');
     core.info(`The features that are on need these token permissions: ${requiredPermissions(features).join(', ')}.`);
     const fork = forkPullRequest();
     if (fork) {
@@ -537,6 +553,15 @@ export async function run(): Promise<void> {
     const reportPath = core.getInput('report-path');
     const skip = isTruthy(core.getInput('skip'));
     const language = resolveLanguage(core.getInput('language'));
+    statusReporter = async (status, functionsMeasured) => {
+      if (!statusContext || !token || fork) return;
+      const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
+      try {
+        await writeCommitStatus(token, statusContext, sha, commitStatusState(status), commitStatusDescription(status, functionsMeasured, language));
+      } catch (e) {
+        warnPermission(e, `write commit status ${statusContext}`, 'status', token, features);
+      }
+    };
     const workingDirectory = core.getInput('working-directory');
     if (workingDirectory) {
       const resolved = path.resolve(workingDirectory);
@@ -555,6 +580,7 @@ export async function run(): Promise<void> {
     validateInputs({ binaryVersion, binaryPath, fixturePath, newPath, rpcUrl, baselinePath });
 
     if (skip) {
+      statusDisabled = true;
       core.setOutput('result', 'skipped');
       core.setOutput('regression_detected', 'false');
       core.info('Skipping measurement (skip: true).');
@@ -574,6 +600,7 @@ export async function run(): Promise<void> {
     }
 
     if (postComment) {
+      statusDisabled = true;
       if (!reportPath) {
         throw new Error('post-comment needs report-path');
       }
@@ -700,8 +727,8 @@ export async function run(): Promise<void> {
 
     const exitCode = await exec.exec(binaryPath, args, options);
     // Flush what the decoders still hold: bytes of a character core never finished.
-    output += stdoutDecoder.end();
-    errorOutput += stderrDecoder.end();
+    output = redactSecrets(output + stdoutDecoder.end(), secrets);
+    errorOutput = redactSecrets(errorOutput + stderrDecoder.end(), secrets);
 
     // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
     // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
@@ -728,6 +755,7 @@ export async function run(): Promise<void> {
         }
       }
       // The result is the last line of the log, after every group is closed.
+      await statusReporter?.('run-failed');
       await finish(phases);
       await failRun(`${statusText('run-failed', language)} soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
       return;
@@ -982,7 +1010,14 @@ export async function run(): Promise<void> {
           core.warning(`The snapshot ${snapshotPath} has ${snapshotCheck.functions} function${snapshotCheck.functions === 1 ? '' : 's'}, the baseline had ${before}. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.`);
         }
         core.info(`Saving ${snapshotPath} as the baseline, because event ${github.context.eventName || 'push'} on ${(github.context.ref || '').replace('refs/heads/', '')} is in save-on and baseline-branches.`);
-        await saveBaseline(snapshotPath, scope);
+        const savedKey = await saveBaseline(snapshotPath, scope);
+        if (savedKey && cacheKeep && token) {
+          try {
+            await cleanupBaselineCache(token, scope, cacheKeep);
+          } catch (e) {
+            warnPermission(e, 'clean up old baselines from the cache', 'cache', token, features);
+          }
+        }
         if (historyBranch && isDefaultBranchPush()) {
           try {
             await appendToHistory(token, historyBranch, snapshotPath, {
@@ -1014,11 +1049,13 @@ export async function run(): Promise<void> {
     // report is already posted, so it says why.
     if (requireBaseline && !isRealBaseline(baseline.source)) {
       core.setOutput('result', 'error');
+      await statusReporter?.('run-failed', measured);
       const msg = `require-baseline is true, but there was no baseline to compare against (baseline-source ${baseline.source}). Run the workflow on the default branch to save one, or commit ${baselinePath}.`;
       await failRun(msg, msg, 'BudgetGate: no baseline');
       return;
     }
 
+    await statusReporter?.(status, measured);
     if (regressionFailed) {
       const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
       const fnPrefix = comparedCount !== null
@@ -1047,8 +1084,9 @@ export async function run(): Promise<void> {
     await finish(phases);
     // Invalid inputs and any other failure before or after core ran: the result is still set.
     core.setOutput('result', 'error');
+    if (statusReporter && !statusDisabled) await statusReporter('run-failed');
     // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
-    const msg = error instanceof Error ? error.message : String(error);
+    const msg = redactSecrets(error instanceof Error ? error.message : String(error), secrets);
     if (partName) {
       writePart(partName, 'failed', `The run stopped before core reported: ${msg}`);
     }

@@ -48835,12 +48835,14 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.BASE_BASELINE_PATH = exports.BASELINE_CACHE_PREFIX = exports.BASELINE_CACHE_PATH = void 0;
+exports.BASE_BASELINE_PATH = exports.BASELINE_CACHE_KEEP_MAX = exports.BASELINE_CACHE_PREFIX = exports.BASELINE_CACHE_PATH = void 0;
+exports.parseBaselineCacheKeep = parseBaselineCacheKeep;
 exports.measurementScope = measurementScope;
 exports.baselineCachePrefix = baselineCachePrefix;
 exports.isRealBaseline = isRealBaseline;
 exports.resolveBaseline = resolveBaseline;
 exports.saveBaseline = saveBaseline;
+exports.cleanupBaselineCache = cleanupBaselineCache;
 const cache = __importStar(__nccwpck_require__(5116));
 const core = __importStar(__nccwpck_require__(37484));
 const exec = __importStar(__nccwpck_require__(95236));
@@ -48860,6 +48862,23 @@ exports.BASELINE_CACHE_PATH = '.budgetgate/baseline.json';
 // never restore entries saved elsewhere. It changes nothing on Linux and macOS.
 const CROSS_OS_CACHE = true;
 exports.BASELINE_CACHE_PREFIX = 'budgetgate-baseline-';
+// Upper bound for baseline-cache-keep, so one typo cannot ask for an unbounded list.
+exports.BASELINE_CACHE_KEEP_MAX = 1000;
+// parseBaselineCacheKeep reads baseline-cache-keep (#204): empty turns cleanup off, otherwise a
+// whole number from 1 to BASELINE_CACHE_KEEP_MAX. Anything else fails the run.
+function parseBaselineCacheKeep(value) {
+    const trimmed = (value || '').trim();
+    if (trimmed === '')
+        return undefined;
+    if (!/^\d+$/.test(trimmed)) {
+        throw new Error(`baseline-cache-keep must be a whole number from 1 to ${exports.BASELINE_CACHE_KEEP_MAX}, not ${JSON.stringify(value)}`);
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > exports.BASELINE_CACHE_KEEP_MAX) {
+        throw new Error(`baseline-cache-keep must be a whole number from 1 to ${exports.BASELINE_CACHE_KEEP_MAX}, not ${JSON.stringify(value)}`);
+    }
+    return parsed;
+}
 // measurementScope names one measurement (#65): its fixture-path, else the snapshot it compares
 // (new-path, default new.json). Two Budget Gate steps in one workflow measure different files, so
 // they get separate cache entries and snapshot paths. The core version is not part of it: a
@@ -49115,7 +49134,8 @@ async function resolveCachedBaseline(baselinePath, scope, token, history, langua
             : `> **No baseline found** (${noBaselineDetail}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`) + rejected,
     };
 }
-// saveBaseline caches the snapshot that was just compared as the baseline for this commit.
+// saveBaseline caches the snapshot that was just compared as the baseline for this commit. It
+// returns the key saved, or undefined when the save failed.
 async function saveBaseline(snapshotPath, scope) {
     try {
         if (path.resolve(snapshotPath) !== path.resolve(exports.BASELINE_CACHE_PATH)) {
@@ -49125,10 +49145,44 @@ async function saveBaseline(snapshotPath, scope) {
         const key = `${baselineCachePrefix(scope)}${github.context.sha}`;
         const cacheId = await cache.saveCache([exports.BASELINE_CACHE_PATH], key, undefined, CROSS_OS_CACHE);
         core.info(`Saved baseline to cache entry ${key} (id ${cacheId}).`);
+        return key;
     }
     catch (e) {
         core.warning(`Failed to save baseline cache: ${e}`);
+        return undefined;
     }
+}
+// cleanupBaselineCache keeps the newest `keep` cache entries of this measurement and deletes the
+// older ones after a successful save (#204). Only keys that start with this measurement's prefix
+// are deleted, so another measurement's baselines and the build cache are never touched. A missing
+// actions: write permission throws, and the caller reports it as a warning.
+async function cleanupBaselineCache(token, scope, keep) {
+    const octokit = github.getOctokit(token);
+    const { owner, repo } = github.context.repo;
+    const prefix = baselineCachePrefix(scope);
+    const entries = [];
+    for (let page = 1; page <= 100; page++) {
+        const res = await octokit.rest.actions.getActionsCacheList({ owner, repo, key: prefix, per_page: 100, page });
+        const list = (res.data?.actions_caches ?? []);
+        for (const item of list) {
+            if (typeof item.id === 'number' && typeof item.key === 'string' && item.key.startsWith(prefix)) {
+                entries.push({ id: item.id, key: item.key, last_accessed_at: item.last_accessed_at, created_at: item.created_at });
+            }
+        }
+        if (list.length < 100)
+            break;
+    }
+    const newestFirst = entries.sort((a, b) => {
+        const ta = Date.parse(a.last_accessed_at || a.created_at || '') || 0;
+        const tb = Date.parse(b.last_accessed_at || b.created_at || '') || 0;
+        return tb !== ta ? tb - ta : b.id - a.id;
+    });
+    const old = newestFirst.slice(keep);
+    for (const entry of old) {
+        await octokit.rest.actions.deleteActionsCacheById({ owner, repo, cache_id: entry.id });
+    }
+    core.info(`Deleted ${old.length} old baseline cache ${old.length === 1 ? 'entry' : 'entries'}; kept the newest ${Math.min(keep, newestFirst.length)} for this measurement.`);
+    return old.length;
 }
 // resolveReleaseBaseline downloads a snapshot attached to a release and uses it as the baseline.
 async function resolveReleaseBaseline(token, selector) {
@@ -49945,6 +49999,85 @@ async function updateExistingSkippedComment(token, body, commentId) {
     await octokit.rest.issues.updateComment({ owner: issue.owner, repo: issue.repo, comment_id: newest.id, body });
     core.info(`Updated PR comment ${newest.id} with skipped notice.`);
     return true;
+}
+
+
+/***/ },
+
+/***/ 63145
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.commitStatusState = commitStatusState;
+exports.commitStatusDescription = commitStatusDescription;
+exports.writeCommitStatus = writeCommitStatus;
+const core = __importStar(__nccwpck_require__(37484));
+const github = __importStar(__nccwpck_require__(93228));
+const status_1 = __nccwpck_require__(65565);
+function commitStatusState(status) {
+    if (status === 'passing')
+        return 'success';
+    if (status === 'regression' || status === 'check-failed')
+        return 'failure';
+    return 'error';
+}
+// The description has the result and the number of functions measured, as the issue asks.
+function commitStatusDescription(status, functionsMeasured, language) {
+    const label = (0, status_1.statusLabel)(status, language);
+    const count = functionsMeasured === undefined
+        ? 'no snapshot written'
+        : `${functionsMeasured} function${functionsMeasured === 1 ? '' : 's'} measured`;
+    return `${label}: ${count}`;
+}
+async function writeCommitStatus(token, context, sha, state, description) {
+    const octokit = github.getOctokit(token);
+    const { serverUrl, repo, runId } = github.context;
+    const targetUrl = `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
+    await octokit.rest.repos.createCommitStatus({
+        owner: repo.owner,
+        repo: repo.repo,
+        sha,
+        state,
+        context,
+        description,
+        target_url: targetUrl,
+    });
+    core.info(`Wrote commit status ${context}: ${state} (${description}).`);
 }
 
 
@@ -50968,6 +51101,8 @@ exports.PERMISSIONS = {
     check: { feature: '`check-name`', permission: 'checks: write' },
     issue: { feature: '`issue-on-regression`', permission: 'issues: write' },
     history: { feature: '`history-branch`', permission: 'contents: write' },
+    cache: { feature: '`baseline-cache-keep`', permission: 'actions: write' },
+    status: { feature: '`status-context`', permission: 'statuses: write' },
 };
 // scopeOf splits "pull-requests: write" into its scope and level.
 function scopeOf(permission) {
@@ -51016,6 +51151,8 @@ const FINE_GRAINED = {
     'pull-requests': 'Pull requests',
     'checks': 'Checks',
     'issues': 'Issues',
+    'actions': 'Actions',
+    'statuses': 'Commit statuses',
 };
 // permissionMessage explains a failed write. A 403 says exactly which permission is missing, for
 // the workflow token or for a token given through github-token, and lists every permission the
@@ -51122,6 +51259,61 @@ function debugInputs(names) {
         const shown = value === '' ? '(empty)' : HIDDEN_INPUTS.has(name) ? '(set, not shown)' : JSON.stringify(value);
         core.debug(`input ${name}: ${shown}`);
     }
+}
+
+
+/***/ },
+
+/***/ 76670
+(__unused_webpack_module, exports) {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.secretValues = secretValues;
+exports.redactSecrets = redactSecrets;
+// Values that must never leave the Action in a log, a report or an API call (#208).
+//
+// The RPC URL is masked with core.setSecret, but a URL can hold its API key in its path or its
+// query string, and other tools may log only that part. The signing key comes from the step's
+// environment. Every text the Action did not write itself (core's output, an error message) is
+// passed through redactSecrets before it is logged or published.
+function secretValues(rpcUrl, env = process.env) {
+    const values = new Set();
+    const add = (value) => {
+        const v = (value || '').trim();
+        if (v.length >= 4)
+            values.add(v);
+    };
+    if (rpcUrl) {
+        add(rpcUrl);
+        try {
+            const url = new URL(rpcUrl);
+            add(url.password);
+            add(url.username);
+            for (const segment of url.pathname.split('/'))
+                add(segment);
+            for (const [key, value] of url.searchParams) {
+                add(key);
+                add(value);
+            }
+            add(decodeURIComponent(url.pathname));
+            add(decodeURIComponent(url.search));
+        }
+        catch {
+            // Not a URL: the full value is already covered.
+        }
+    }
+    add(env.BUDGET_GATE_SECRET_KEY);
+    return [...values].sort((a, b) => b.length - a.length);
+}
+function redactSecrets(text, secrets) {
+    let out = text;
+    for (const secret of secrets) {
+        if (secret)
+            out = out.split(secret).join('***');
+    }
+    return out;
 }
 
 
@@ -51304,6 +51496,8 @@ const combine_1 = __nccwpck_require__(36270);
 const phases_1 = __nccwpck_require__(20119);
 const snapshot_output_1 = __nccwpck_require__(95761);
 const status_1 = __nccwpck_require__(65565);
+const commit_status_1 = __nccwpck_require__(63145);
+const redact_1 = __nccwpck_require__(76670);
 // isTruthy accepts the spellings users put in workflow YAML for a boolean input.
 function isTruthy(value) {
     const v = (value ?? '').trim().toLowerCase();
@@ -51448,6 +51642,7 @@ exports.INPUT_NAMES = [
     'issue-on-regression', 'check-name', 'status-badge', 'require-baseline', 'allow-unsafe-event', 'skip', 'language',
     'max-delta-pct', 'cap-warning-pct', 'fail-on-cap-warning', 'max-cpu-increase', 'max-read-bytes-increase',
     'max-write-bytes-increase', 'max-read-entries-increase', 'max-write-entries-increase', 'annotations', 'collapse-report',
+    'baseline-cache-keep', 'status-context',
 ];
 // finish closes the log's groups and adds the timing table, so the result is the last line and
 // is outside every group. Every way out of a run that measured calls it.
@@ -51673,6 +51868,10 @@ async function run() {
     let partName = '';
     // Default to false so any early failure leaves regression_detected defined.
     core.setOutput('regression_detected', 'false');
+    // Secrets are filled in once rpc-url is read; catch may run before that.
+    let secrets = [];
+    let statusReporter;
+    let statusDisabled = false;
     const rawAnnotations = core.getInput('annotations');
     // action.yml gives 'true' as the default, so an empty value only comes from a caller that skips
     // the defaults (such as the unit tests) and means off.
@@ -51718,11 +51917,18 @@ async function run() {
         if (rpcUrl) {
             core.setSecret(rpcUrl);
         }
+        const signingKey = process.env.BUDGET_GATE_SECRET_KEY;
+        if (signingKey) {
+            core.setSecret(signingKey);
+        }
+        secrets = (0, redact_1.secretValues)(rpcUrl);
         let binaryPath = core.getInput('binary-path');
         let binaryVersion = core.getInput('binary-version');
         const historyBranch = core.getInput('history-branch');
         const historyFile = (0, history_1.validateHistoryFile)(core.getInput('history-file') || history_1.HISTORY_FILE);
         const historyLimit = (0, history_1.parseHistoryLimit)(core.getInput('history-limit'));
+        const cacheKeep = (0, baseline_1.parseBaselineCacheKeep)(core.getInput('baseline-cache-keep'));
+        const statusContext = core.getInput('status-context').trim();
         const badgeEnabled = isTruthy(core.getInput('badge'));
         const trendEnabled = isTruthy(core.getInput('trend-chart'));
         const verifyAttestationEnabled = isTruthy(core.getInput('verify-attestation'));
@@ -51772,6 +51978,10 @@ async function run() {
             features.push('issue');
         if (historyBranch)
             features.push('history');
+        if (cacheKeep)
+            features.push('cache');
+        if (statusContext)
+            features.push('status');
         core.info(`The features that are on need these token permissions: ${(0, permissions_1.requiredPermissions)(features).join(', ')}.`);
         const fork = (0, permissions_1.forkPullRequest)();
         if (fork) {
@@ -51795,6 +52005,17 @@ async function run() {
         const reportPath = core.getInput('report-path');
         const skip = isTruthy(core.getInput('skip'));
         const language = (0, i18n_1.resolveLanguage)(core.getInput('language'));
+        statusReporter = async (status, functionsMeasured) => {
+            if (!statusContext || !token || fork)
+                return;
+            const sha = github.context.payload.pull_request?.head?.sha ?? github.context.sha;
+            try {
+                await (0, commit_status_1.writeCommitStatus)(token, statusContext, sha, (0, commit_status_1.commitStatusState)(status), (0, commit_status_1.commitStatusDescription)(status, functionsMeasured, language));
+            }
+            catch (e) {
+                (0, permissions_1.warnPermission)(e, `write commit status ${statusContext}`, 'status', token, features);
+            }
+        };
         const workingDirectory = core.getInput('working-directory');
         if (workingDirectory) {
             const resolved = path.resolve(workingDirectory);
@@ -51812,6 +52033,7 @@ async function run() {
         }
         validateInputs({ binaryVersion, binaryPath, fixturePath, newPath, rpcUrl, baselinePath });
         if (skip) {
+            statusDisabled = true;
             core.setOutput('result', 'skipped');
             core.setOutput('regression_detected', 'false');
             core.info('Skipping measurement (skip: true).');
@@ -51831,6 +52053,7 @@ async function run() {
             return;
         }
         if (postComment) {
+            statusDisabled = true;
             if (!reportPath) {
                 throw new Error('post-comment needs report-path');
             }
@@ -51949,8 +52172,8 @@ async function run() {
         const args = (0, core_args_1.coreArgs)({ baselinePath: baseline.path, snapshotPath, fixturePath, rpcUrl, commitSha: github.context.sha, execute, thresholds, failOnCapWarning });
         const exitCode = await exec.exec(binaryPath, args, options);
         // Flush what the decoders still hold: bytes of a character core never finished.
-        output += stdoutDecoder.end();
-        errorOutput += stderrDecoder.end();
+        output = (0, redact_1.redactSecrets)(output + stdoutDecoder.end(), secrets);
+        errorOutput = (0, redact_1.redactSecrets)(errorOutput + stderrDecoder.end(), secrets);
         // Core exits 0 when nothing regressed, 1 on a regression, and 2 when it could not compare
         // (bad input, RPC failure, ...). Only its exit code decides; the report text is not parsed.
         if (exitCode !== 0 && exitCode !== 1) {
@@ -51978,6 +52201,7 @@ async function run() {
                 }
             }
             // The result is the last line of the log, after every group is closed.
+            await statusReporter?.('run-failed');
             await finish(phases);
             await failRun(`${(0, status_1.statusText)('run-failed', language)} soroban-budget-core failed with exit code ${exitCode}: ${detail}`, `soroban-budget-core failed with exit code ${exitCode}. Check the job summary or PR comment for details.`, 'BudgetGate failed');
             return;
@@ -52246,7 +52470,15 @@ async function run() {
                     core.warning(`The snapshot ${snapshotPath} has ${snapshotCheck.functions} function${snapshotCheck.functions === 1 ? '' : 's'}, the baseline had ${before}. It is saved as the new baseline, so the missing functions are not compared on later pull requests; if they were left out by mistake, fix the fixture and run again.`);
                 }
                 core.info(`Saving ${snapshotPath} as the baseline, because event ${github.context.eventName || 'push'} on ${(github.context.ref || '').replace('refs/heads/', '')} is in save-on and baseline-branches.`);
-                await (0, baseline_1.saveBaseline)(snapshotPath, scope);
+                const savedKey = await (0, baseline_1.saveBaseline)(snapshotPath, scope);
+                if (savedKey && cacheKeep && token) {
+                    try {
+                        await (0, baseline_1.cleanupBaselineCache)(token, scope, cacheKeep);
+                    }
+                    catch (e) {
+                        (0, permissions_1.warnPermission)(e, 'clean up old baselines from the cache', 'cache', token, features);
+                    }
+                }
                 if (historyBranch && isDefaultBranchPush()) {
                     try {
                         await (0, history_1.appendToHistory)(token, historyBranch, snapshotPath, {
@@ -52276,10 +52508,12 @@ async function run() {
         // report is already posted, so it says why.
         if (requireBaseline && !(0, baseline_1.isRealBaseline)(baseline.source)) {
             core.setOutput('result', 'error');
+            await statusReporter?.('run-failed', measured);
             const msg = `require-baseline is true, but there was no baseline to compare against (baseline-source ${baseline.source}). Run the workflow on the default branch to save one, or commit ${baselinePath}.`;
             await failRun(msg, msg, 'BudgetGate: no baseline');
             return;
         }
+        await statusReporter?.(status, measured);
         if (regressionFailed) {
             const comparedCount = countComparedFunctions(baseline.path, snapshotPath);
             const fnPrefix = comparedCount !== null
@@ -52311,8 +52545,10 @@ async function run() {
         await finish(phases);
         // Invalid inputs and any other failure before or after core ran: the result is still set.
         core.setOutput('result', 'error');
+        if (statusReporter && !statusDisabled)
+            await statusReporter('run-failed');
         // Anything thrown must fail the step; a non-Error value would otherwise end the run green.
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = (0, redact_1.redactSecrets)(error instanceof Error ? error.message : String(error), secrets);
         if (partName) {
             (0, combine_1.writePart)(partName, 'failed', `The run stopped before core reported: ${msg}`);
         }
