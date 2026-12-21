@@ -20,6 +20,11 @@ export interface ReportMessages {
   baselineNoBaselineNote: string;
   baselineMetaLine: string;
   baselineStaleHint: string;
+  functionChangesLine: string;
+  functionsAdded: string;
+  functionsRemoved: string;
+  functionsMore: string;
+  functionsCap: string;
   overrideAcceptedNote: string;
   overrideBy: string;
   overrideAt: string;
@@ -68,6 +73,11 @@ export const en: ReportMessages = {
     '> **No baseline found** (no `{baselinePath}` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.',
   baselineMetaLine: 'Baseline commit: `{commit}`, age: {ageText}.',
   baselineStaleHint: ' Hint: run the workflow on default-branch pushes to refresh the baseline.',
+  functionChangesLine: '> **Functions changed in this pull request:** {parts}.',
+  functionsAdded: 'new {list}',
+  functionsRemoved: 'removed {list}',
+  functionsMore: '{n} more',
+  functionsCap: '{pct}% of the network cap',
   overrideAcceptedNote: '\n\n> Accepted via label `{label}`{by}{at}.',
   overrideBy: ' by {who}',
   overrideAt: ' on {when}',

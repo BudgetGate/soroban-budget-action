@@ -12,6 +12,7 @@ import { coreArgs, THRESHOLD_INPUTS } from './core-args';
 import { downloadCore } from './core-binary';
 import { appendToHistory, canWriteHistory, HISTORY_FILE, parseHistoryLimit, validateHistoryFile } from './history';
 import { checkSnapshotFile, countFunctions, FEWER_FUNCTIONS_SHARE } from './snapshot';
+import { functionChangesNote } from './function-changes';
 import { reportDir, writeReportFile as writeReportOutput } from './report-file';
 import { loadText, noMentions, renderText, RunResult, withText } from './comment-text';
 import { Feature, forkPullRequest, requiredPermissions, warnPermission } from './permissions';
@@ -807,7 +808,9 @@ export async function run(): Promise<void> {
       ? `> **This ${execute ? 'failed check' : 'regression'} does not block the merge:** \`fail-on-regression\` is \`false\` in this workflow, so the step passes with a warning.`
       : '';
     const staleNote = staleFixtureCheck ? await staleFixtureNote(token, fixturePath) : '';
-    const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', staleNote, warnOnlyNote].filter(Boolean);
+    // Functions the pull request adds or removes (#198); nothing against an empty baseline, where all would be new.
+    const changesNote = github.context.payload.pull_request && !baseline.empty ? functionChangesNote(baseline.path, snapshotPath, language) : '';
+    const notes = [changesNote, thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', staleNote, warnOnlyNote].filter(Boolean);
     const note = notes.length ? `${notes.join('\n\n')}\n\n` : '';
     // PR history (#119): read the previous comment's hidden data and append this run.
     let historySection = '';
