@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 import { COMMENT_MARKER } from '../src/comment';
 import { run } from '../src/run';
-import { STATUS, runStatus, statusBadge, statusLine, statusText } from '../src/status';
+import { STATUS, runStatus, statusBadge, statusLabel, statusLine, statusText } from '../src/status';
 import { BOT, mockCreateComment, mockExec, mockGetInput, mockPaginate, mockSetFailed, mockSummary, mockUpdateComment } from './helpers/mocks';
 
 // The result in words, without an outside image by default (#151).
@@ -99,8 +99,22 @@ describe('status', () => {
   it('gives every state a symbol and a word, never colour alone', () => {
     for (const [name, s] of Object.entries(STATUS)) {
       expect(s.symbol).not.toBe('');
-      expect(statusText(name as keyof typeof STATUS)).toContain(s.label);
-      expect(statusBadge(name as keyof typeof STATUS)).toMatch(new RegExp(`^!\\[Budget Gate: ${s.label}\\]`));
+      const label = statusLabel(name as keyof typeof STATUS);
+      expect(label).not.toBe('');
+      expect(statusText(name as keyof typeof STATUS)).toContain(label);
+      expect(statusBadge(name as keyof typeof STATUS)).toMatch(new RegExp(`^!\\[Budget Gate: ${label}\\]`));
+      // Spanish words every state itself, not through the English fallback.
+      expect(statusLabel(name as keyof typeof STATUS, 'es')).not.toBe(label);
     }
+  });
+
+  it('writes the status line in the report language, also in the failed-run comment', async () => {
+    mockGetInput.mockImplementation(inputs({ language: 'es' }));
+    mockExec.mockResolvedValue(2);
+
+    await run();
+
+    expect(firstLine(body())).toBe('**⚠️ Budget Gate: Ejecución fallida**: soroban-budget-core no generó un informe.');
+    expect(mockSetFailed).toHaveBeenCalledWith(expect.stringMatching(/^Budget Gate: Ejecución fallida: /));
   });
 });

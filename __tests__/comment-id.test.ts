@@ -37,7 +37,7 @@ describe('comment-id', () => {
 
     expect(mockCreateComment).toHaveBeenCalledWith(expect.objectContaining({
       issue_number: 123,
-      body: expect.stringMatching(/^<!-- budgetgate-report:contract-a -->\n\*\*[^\n]*Budget Gate: [^\n]*\n\n### 📊 Soroban Resource Budget Report: contract-a\n/),
+      body: expect.stringMatching(/^<!-- budgetgate-report:contract-a -->\n\*\*✅ Budget Gate: Passing\*\*: no regression against the baseline\.\n\n### 📊 Soroban Resource Budget Report: contract-a\n/),
     }));
     expect(mockUpdateComment).not.toHaveBeenCalled();
   });
@@ -130,7 +130,7 @@ describe('comment-id', () => {
   it('uses the comment-id marker and heading in the failed-run comment', () => {
     const text = failedRunComment(2, { commitSha: 'abcdef123456' }, 'contract-a');
 
-    expect(text).toMatch(/^<!-- budgetgate-report:contract-a -->\n\*\*[^\n]*Budget Gate: [^\n]*\n\n### 📊 Soroban Resource Budget Report: contract-a\n/);
+    expect(text.startsWith('<!-- budgetgate-report:contract-a -->\n**⚠️ Budget Gate: Run failed**: soroban-budget-core did not produce a report.\n\n### 📊 Soroban Resource Budget Report: contract-a\n')).toBe(true);
     expect(text).toContain('**The latest run failed:**');
   });
 
@@ -172,7 +172,7 @@ describe('comment-id', () => {
     await run();
 
     const file = fs.readFileSync('budgetgate-report.md', 'utf8');
-    expect(file).toMatch(/^<!-- budgetgate-report -->\n\*\*[^\n]*Budget Gate: [^\n]*\n\n### 📊 Soroban Resource Budget Report\n/);
+    expect(file.startsWith('<!-- budgetgate-report -->\n**✅ Budget Gate: Passing**: no regression against the baseline.\n\n### 📊 Soroban Resource Budget Report\n')).toBe(true);
     expect(file).toContain('| f | 123 |');
   });
 
@@ -183,7 +183,7 @@ describe('comment-id', () => {
     await run();
 
     const file = fs.readFileSync('budgetgate-report.md', 'utf8');
-    expect(file).toMatch(/^<!-- budgetgate-report:contract-a -->\n\*\*[^\n]*Budget Gate: [^\n]*\n\n### 📊 Soroban Resource Budget Report: contract-a\n/);
+    expect(file.startsWith('<!-- budgetgate-report:contract-a -->\n**⚠️ Budget Gate: Run failed**: soroban-budget-core did not produce a report.\n\n### 📊 Soroban Resource Budget Report: contract-a\n')).toBe(true);
     expect(file).toContain('**The latest run failed:**');
   });
 });
@@ -266,30 +266,22 @@ describe('post-comment from workflow_run', () => {
     expect(mockUpdateComment).not.toHaveBeenCalled();
   });
 
-  it('posts one heading when the report file starts with the status line (#151)', async () => {
+  it('does not warn about workflow_run in post-comment mode, which runs no pull request code', async () => {
     workflowRunContext();
+    (github.context as { eventName?: string }).eventName = 'workflow_run';
     mockOctokit([{ number: 77, state: 'open', head: { ref: 'feature-x', repo: { full_name: 'fork-owner/repo' } } }]);
-    fs.writeFileSync('artifact.md', [
-      '<!-- budgetgate-report:evil -->',
-      '**✅ Budget Gate: Passed**: no function regressed.',
-      '',
-      '### 📊 Soroban Resource Budget Report: evil',
-      '',
-      '| f | 100 |',
-    ].join('\n'));
+    writeArtifact();
     mockGetInput.mockImplementation(baseInputs({
       'post-comment': 'true',
       'report-path': 'artifact.md',
       'pr-number': '77',
-      'comment-id': 'fork-run',
     }));
 
     await run();
 
-    const body: string = mockCreateComment.mock.calls[0][0].body;
-    expect(body.match(/### 📊 Soroban Resource Budget Report/g)).toHaveLength(1);
-    expect(body).toMatch(/^<!-- budgetgate-report:fork-run -->\n### 📊 Soroban Resource Budget Report: fork-run\n\n\*\*✅ Budget Gate: Passed\*\*/);
-    expect(body).not.toContain('Report: evil');
+    expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('exposes a write token'));
+    expect(mockSetFailed).not.toHaveBeenCalled();
+    expect(mockCreateComment).toHaveBeenCalled();
   });
 
   it('rejects a pr-number that does not match the pull request GitHub resolves', async () => {

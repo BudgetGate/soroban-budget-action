@@ -1,9 +1,11 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as fs from 'fs';
+import * as path from 'path';
+import { measurementScope } from '../src/baseline';
 import { Phases } from '../src/phases';
-import { run } from '../src/run';
-import { mockExec, mockGetInput, mockSetFailed, mockSummary } from './helpers/mocks';
+import { INPUT_NAMES, run } from '../src/run';
+import { fixtureSnapshot, mockExec, mockGetInput, mockSetFailed, mockSummary, snapshotOf } from './helpers/mocks';
 
 // The log in groups, with a reason for each decision, and nothing secret in it (#148).
 describe('log', () => {
@@ -37,15 +39,16 @@ describe('log', () => {
 
   it('adds a saving group on a default-branch push, with the reason it saves', async () => {
     Object.defineProperty(github, 'context', { value: { ...github.context, payload: { repository: { default_branch: 'main' } }, eventName: 'push', ref: 'refs/heads/main' }, writable: true });
-    mockExec.mockImplementation(async () => {
-      fs.writeFileSync('new.json', '{"schema_version":"2.0","functions":[{"name":"f"}]}');
+    // A snapshot the #199 check accepts, at the path core is told to write.
+    mockExec.mockImplementation(async (_cmd: string, args: string[]) => {
+      fs.writeFileSync(snapshotOf(args), '{"schema_version":"2.0","functions":[{"name":"f","cpu_instructions":1}]}');
       return 0;
     });
 
     await run();
 
     expect(groups()).toEqual(['Download core', 'Baseline', 'Measurement', 'Report', 'Saving']);
-    expect(core.info).toHaveBeenCalledWith('Saving new.json as the baseline, because event push on main is in save-on and baseline-branches.');
+    expect(core.info).toHaveBeenCalledWith(`Saving ${fixtureSnapshot()} as the baseline, because event push on main is in save-on and baseline-branches.`);
     expect(core.debug).toHaveBeenCalledWith('event push on refs/heads/main at headsha, previous commit (unknown)');
   });
 
@@ -56,7 +59,7 @@ describe('log', () => {
 
     const info = mocked(core.info).mock.calls.map(([t]) => t);
     expect(info).toContain('Using ./budget-core from binary-path.');
-    expect(info).toContain('Looking for a cached baseline, because baseline.json does not exist.');
+    expect(info).toContain('Looking for a cached baseline, because baseline.json is not a file.');
     expect(info).toContain('Baseline: none, at .budgetgate/baseline.json.');
     expect(info).toContain('Core exited with 0.');
   });
@@ -68,7 +71,8 @@ describe('log', () => {
 
     const debug = mocked(core.debug).mock.calls.map(([t]) => t);
     expect(debug).toContain('event (none) on refs/pull/123/merge at headsha, pull request #123 with base basesha');
-    expect(debug).toContain('cache restore: key budgetgate-baseline-basesha, else the newest key starting with budgetgate-baseline-, at .budgetgate/baseline.json');
+    const prefix = `budgetgate-baseline-${measurementScope('fixture.json', '')}-`;
+    expect(debug).toContain(`cache restore: key ${prefix}basesha, else the newest key starting with ${prefix}, at .budgetgate/baseline.json`);
     expect(debug).toContain('cache restore result: no entry');
     expect(debug).toContain('input fixture-path: "fixture.json"');
     expect(debug).toContain('input baseline-path: (empty)');
@@ -136,5 +140,11 @@ describe('log', () => {
     expect(mocked(core.endGroup)).toHaveBeenCalledTimes(2);
     expect(phases.table()).toContain('| A | 1.5 s |\n| B | 0.3 s |');
     expect(new Phases().table()).toBe('');
+  });
+
+  it('writes every input action.yml declares, and no other, to the debug log', () => {
+    const yml = fs.readFileSync(path.join(__dirname, '..', 'action.yml'), 'utf8');
+    const declared = (yml.split(/\noutputs:/)[0].split(/\ninputs:/)[1].match(/^  [a-z0-9-]+:/gm) ?? []).map((l) => l.trim().slice(0, -1));
+    expect([...INPUT_NAMES].sort()).toEqual(declared.sort());
   });
 });

@@ -2,12 +2,14 @@ import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as github from '@actions/github';
 import * as fs from 'fs';
-import { BASELINE_CACHE_PATH, BASELINE_CACHE_PREFIX } from '../src/baseline';
+import { BASELINE_CACHE_PATH, baselineCachePrefix, measurementScope } from '../src/baseline';
 import { baselineFacts, run } from '../src/run';
 import { mockCreateComment, mockExec, mockGetInput, mockListComments, mockPaginate, mockRestoreCache, mockSetFailed, mockSetOutput, mockUpdateComment } from './helpers/mocks';
 
 // Which baseline was used, for later steps (#113). Each baseline-source value is reached here.
 describe('baseline outputs', () => {
+  // Cache keys are per measurement (#65): fixture.json's prefix.
+  const PREFIX = baselineCachePrefix(measurementScope('fixture.json', ''));
   const snap = (extra: Record<string, unknown> = {}) => JSON.stringify({ schema_version: '2.0', functions: [{ name: 'f', cpu_instructions: 1 }], ...extra });
   const inputs = (overrides: Record<string, string> = {}) => (name: string) =>
     ({ 'github-token': 'fake-token', 'baseline-path': 'baseline.json', 'fixture-path': 'fixture.json', 'binary-path': './budget-core', ...overrides } as Record<string, string>)[name] ?? '';
@@ -66,7 +68,7 @@ describe('baseline outputs', () => {
   });
 
   it('cache: the snapshot cached for the base commit, whose commit comes from the key when the snapshot has none', async () => {
-    restores(`${BASELINE_CACHE_PREFIX}basesha`, snap({ commit_sha: 'dynamic' }));
+    restores(`${PREFIX}basesha`, snap({ commit_sha: 'dynamic' }));
 
     await run();
 
@@ -77,7 +79,7 @@ describe('baseline outputs', () => {
   });
 
   it('cache-other-commit: the newest cached snapshot of another commit', async () => {
-    restores(`${BASELINE_CACHE_PREFIX}0123456789abcdef`, snap());
+    restores(`${PREFIX}0123456789abcdef`, snap());
 
     await run();
 
@@ -86,10 +88,24 @@ describe('baseline outputs', () => {
     expect(comment()).toContain('**Baseline from another commit:**');
   });
 
+  it('history: a snapshot from history-file on history-branch, after the cache had none (#61)', async () => {
+    mockGetInput.mockImplementation(inputs({ 'history-branch': 'budgetgate-history' }));
+    const history = { snapshots: [JSON.parse(snap({ commit_sha: 'basesha' }))] };
+    octokit({ getContent: jest.fn().mockResolvedValue({ data: { type: 'file', sha: 'filesha', size: 1, content: Buffer.from(JSON.stringify(history)).toString('base64') } }) });
+
+    await run();
+
+    expect(output('baseline-source')).toBe('history');
+    expect(output('baseline-commit')).toBe('basesha');
+    expect(output('baseline_found')).toBe('true');
+    expect(comment()).toContain('**Baseline restored from `history.json` on `budgetgate-history`, commit `basesha`:**');
+  });
+
   it('none: nothing found; the note is unchanged and has no baseline line', async () => {
     await run();
 
     expect(output('baseline-source')).toBe('none');
+    expect(output('baseline_found')).toBe('false');
     expect(output('baseline-commit')).toBe('');
     expect(comment()).toContain('> **No baseline found** (no `baseline.json` and nothing cached from the base branch), so every function is shown as 🆕 NEW.');
     expect(comment()).not.toContain('Baseline commit:');
@@ -103,6 +119,7 @@ describe('baseline outputs', () => {
     await run();
 
     expect(output('baseline-source')).toBe('unusable');
+    expect(output('baseline_found')).toBe('false');
     expect(mockExec.mock.calls[0][1].slice(0, 2)).toEqual(['--baseline', BASELINE_CACHE_PATH]);
     expect(JSON.parse(fs.readFileSync(BASELINE_CACHE_PATH, 'utf8')).functions).toEqual([]);
     expect(core.warning).toHaveBeenCalledWith('The baseline from file (baseline.json) cannot be used: its schema_version is "3.0"; this Action reads 1.0 and 2.0. Every function will show as new.');
@@ -128,11 +145,14 @@ describe('baseline outputs', () => {
 
       expect(mockSetFailed).toHaveBeenCalledWith(`require-baseline is true, but there was no baseline to compare against (baseline-source ${source}). Run the workflow on the default branch to save one, or commit baseline.json.`);
       expect(output('regression_detected')).toBe('false');
+      expect(output('result')).toBe('error');
+      // The report was still written before the step failed.
+      expect(mockCreateComment.mock.calls.length + (mockSetOutput.mock.calls.some(([n]) => n === 'report-path') ? 1 : 0)).toBeGreaterThan(0);
     });
 
     it('passes with a real baseline', async () => {
       mockGetInput.mockImplementation(inputs({ 'require-baseline': 'true' }));
-      restores(`${BASELINE_CACHE_PREFIX}basesha`, snap());
+      restores(`${PREFIX}basesha`, snap());
 
       await run();
 

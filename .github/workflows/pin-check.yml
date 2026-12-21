@@ -1,0 +1,38 @@
+name: Pin check
+
+# Fails when a version pin people copy from the README, action.yml or examples/ is behind the
+# latest release: core's latest release for binary-version, and the newest vX.Y.Z tag of this
+# repository for BudgetGate/soroban-budget-action@v… (see .github/scripts/pin_check.sh for the
+# rules). It never opens pull requests or creates releases; moving the pins stays a normal change.
+#
+# GitHub disables a schedule after 60 days without activity in the repository. If the weekly run
+# stops, `gh workflow list --all` shows it as disabled_inactivity; re-enable it with
+# `gh workflow enable pin-check.yml`.
+on:
+  schedule:
+    # Wednesday 05:41 UTC, apart from audit.yml's Monday 06:23 slot.
+    - cron: "41 5 * * 3"
+  workflow_dispatch:
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - README.md
+      - action.yml
+      - "examples/**"
+      - .github/workflows/pin-check.yml
+      - .github/scripts/pin_check.sh
+
+permissions:
+  contents: read
+
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # No token: the release data is public. Exit 1 is a stale pin, exit 2 an API error.
+    - name: Compare the pins with the latest releases
+      run: bash .github/scripts/pin_check.sh
