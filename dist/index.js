@@ -50363,6 +50363,97 @@ function isNotFound(e) {
 
 /***/ },
 
+/***/ 87375
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.functionChangesNote = functionChangesNote;
+const fs = __importStar(__nccwpck_require__(79896));
+const i18n_1 = __nccwpck_require__(23572);
+// At most this many names are listed per group; the rest are counted.
+const MAX_NAMES = 5;
+// readFunctions returns the functions of a snapshot file, or undefined when it cannot be read.
+// Only names and pct_of_network_cap are used: judging cost belongs to core.
+function readFunctions(file) {
+    try {
+        const functions = JSON.parse(fs.readFileSync(file, 'utf8')).functions;
+        if (!Array.isArray(functions))
+            return undefined;
+        return functions
+            .filter((f) => typeof f?.name === 'string' && f.name !== '')
+            .map((f) => ({ name: f.name, pct: typeof f.pct_of_network_cap === 'number' && Number.isFinite(f.pct_of_network_cap) ? f.pct_of_network_cap : undefined }));
+    }
+    catch {
+        return undefined;
+    }
+}
+// Names come from a fixture: inline-code safe, one line, and no mentions.
+const safeName = (name) => `\`${name.replace(/[`\r\n]/g, "'").replace(/@(?=[A-Za-z0-9_-])/g, '@\u200b')}\``;
+function list(language, items) {
+    const shown = items.slice(0, MAX_NAMES).join(', ');
+    return items.length > MAX_NAMES ? `${shown}, ${(0, i18n_1.formatMessage)(language, 'functionsMore', { n: items.length - MAX_NAMES })}` : shown;
+}
+// functionChangesNote returns one report line naming the functions a pull request adds or removes,
+// with the new ones' pct_of_network_cap, or '' when nothing changed or either snapshot cannot be
+// read. It never judges a cost and does not change the result. An empty baseline gives '' because
+// every function would be new.
+function functionChangesNote(baselinePath, snapshotPath, language) {
+    const before = readFunctions(baselinePath);
+    const after = readFunctions(snapshotPath);
+    if (!before?.length || !after)
+        return '';
+    const old = new Set(before.map((f) => f.name));
+    const now = new Set(after.map((f) => f.name));
+    const added = after.filter((f) => !old.has(f.name));
+    const removed = before.filter((f) => !now.has(f.name));
+    const parts = [];
+    if (added.length) {
+        const items = added.map((f) => (f.pct === undefined ? safeName(f.name) : `${safeName(f.name)} (${(0, i18n_1.formatMessage)(language, 'functionsCap', { pct: String(f.pct) })})`));
+        parts.push((0, i18n_1.formatMessage)(language, 'functionsAdded', { list: list(language, items) }));
+    }
+    if (removed.length)
+        parts.push((0, i18n_1.formatMessage)(language, 'functionsRemoved', { list: list(language, removed.map((f) => safeName(f.name))) }));
+    return parts.length ? (0, i18n_1.formatMessage)(language, 'functionChangesLine', { parts: parts.join('; ') }) : '';
+}
+
+
+/***/ },
+
 /***/ 98155
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -50692,6 +50783,11 @@ exports.en = {
     baselineNoBaselineNote: '> **No baseline found** (no `{baselinePath}` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.',
     baselineMetaLine: 'Baseline commit: `{commit}`, age: {ageText}.',
     baselineStaleHint: ' Hint: run the workflow on default-branch pushes to refresh the baseline.',
+    functionChangesLine: '> **Functions changed in this pull request:** {parts}.',
+    functionsAdded: 'new {list}',
+    functionsRemoved: 'removed {list}',
+    functionsMore: '{n} more',
+    functionsCap: '{pct}% of the network cap',
     overrideAcceptedNote: '\n\n> Accepted via label `{label}`{by}{at}.',
     overrideBy: ' by {who}',
     overrideAt: ' on {when}',
@@ -50745,6 +50841,11 @@ exports.es = {
     baselineNoBaselineNote: '> **No se encontró línea base** (ni `{baselinePath}` ni caché de la rama base), por lo que cada función se muestra como 🆕 NEW. Se guarda una línea base cuando este flujo se ejecuta en la rama principal.',
     baselineMetaLine: 'Commit de línea base: `{commit}`, antigüedad: {ageText}.',
     baselineStaleHint: ' Sugerencia: ejecuta el flujo en la rama principal para actualizar la línea base.',
+    functionChangesLine: '> **Funciones que cambian en este pull request:** {parts}.',
+    functionsAdded: 'nuevas {list}',
+    functionsRemoved: 'eliminadas {list}',
+    functionsMore: '{n} más',
+    functionsCap: '{pct}% del límite de la red',
     overrideAcceptedNote: '\n\n> Aceptado mediante la etiqueta `{label}`{by}{at}.',
     overrideBy: ' por {who}',
     overrideAt: ' el {when}',
@@ -51193,6 +51294,7 @@ const core_args_1 = __nccwpck_require__(18780);
 const core_binary_1 = __nccwpck_require__(9636);
 const history_1 = __nccwpck_require__(98155);
 const snapshot_1 = __nccwpck_require__(93911);
+const function_changes_1 = __nccwpck_require__(87375);
 const report_file_1 = __nccwpck_require__(63336);
 const comment_text_1 = __nccwpck_require__(10332);
 const permissions_1 = __nccwpck_require__(10331);
@@ -51958,7 +52060,9 @@ async function run() {
             ? `> **This ${execute ? 'failed check' : 'regression'} does not block the merge:** \`fail-on-regression\` is \`false\` in this workflow, so the step passes with a warning.`
             : '';
         const staleNote = staleFixtureCheck ? await (0, stale_fixture_1.staleFixtureNote)(token, fixturePath) : '';
-        const notes = [thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', staleNote, warnOnlyNote].filter(Boolean);
+        // Functions the pull request adds or removes (#198); nothing against an empty baseline, where all would be new.
+        const changesNote = github.context.payload.pull_request && !baseline.empty ? (0, function_changes_1.functionChangesNote)(baseline.path, snapshotPath, language) : '';
+        const notes = [changesNote, thresholdNote(thresholds, failOnCapWarning), baseline.note ?? '', staleNote, warnOnlyNote].filter(Boolean);
         const note = notes.length ? `${notes.join('\n\n')}\n\n` : '';
         // PR history (#119): read the previous comment's hidden data and append this run.
         let historySection = '';
