@@ -48852,6 +48852,7 @@ const history_1 = __nccwpck_require__(98155);
 const i18n_1 = __nccwpck_require__(23572);
 const snapshot_1 = __nccwpck_require__(93911);
 const committed_files_1 = __nccwpck_require__(39679);
+const first_run_1 = __nccwpck_require__(58473);
 // The Actions cache matches entries by their file paths as well as their key, so the baseline is
 // always saved and restored at this one path. It uses '/' on every OS (Node and core accept it on
 // Windows) so a baseline saved on a Linux runner matches on Windows.
@@ -49110,10 +49111,25 @@ async function resolveCachedBaseline(baselinePath, scope, token, history, langua
         path: exports.BASELINE_CACHE_PATH,
         // An event without a base commit is described in English only, as is the reason a cached
         // baseline was rejected: it quotes the check's own message.
-        note: (hasEventBase
-            ? (0, i18n_1.formatMessage)(language, 'baselineNoBaselineNote', { baselinePath })
-            : `> **No baseline found** (${noBaselineDetail}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`) + rejected,
+        note: (rejected
+            ? `> **No usable baseline**: every function is shown as 🆕 NEW and the check passes. The next push to the default branch saves a new baseline.`
+            : hasEventBase
+                ? await firstRunNote(token, language)
+                : `> **No baseline found** (${noBaselineDetail}), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.`) + rejected,
     };
+}
+// firstRunNote is the note of a pull request that found no baseline (#200): a welcome on a first
+// run, or a lost cache when the default branch already ran this workflow successfully. It says
+// that the check passes and what creates the baseline, and gives the lines to add when the
+// workflow has no push trigger; a fact it cannot find out is left out.
+async function firstRunNote(token, language) {
+    const branch = github.context.payload.repository?.default_branch || 'main';
+    const facts = await (0, first_run_1.firstRunFacts)(token, branch);
+    if (facts.earlierRun)
+        return (0, i18n_1.formatMessage)(language, 'baselineLostNote', { branch });
+    return ((0, i18n_1.formatMessage)(language, 'baselineFirstRunNote', { branch }) +
+        (facts.pushTrigger === false ? (0, i18n_1.formatMessage)(language, 'baselineNoPushNote', { branch }) : '') +
+        (facts.earlierRun === undefined ? (0, i18n_1.formatMessage)(language, 'baselineUnknownCacheNote', { branch }) : ''));
 }
 // saveBaseline caches the snapshot that was just compared as the baseline for this commit.
 async function saveBaseline(snapshotPath, scope) {
@@ -50363,6 +50379,100 @@ function isNotFound(e) {
 
 /***/ },
 
+/***/ 58473
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.hasPushTrigger = hasPushTrigger;
+exports.firstRunFacts = firstRunFacts;
+const core = __importStar(__nccwpck_require__(37484));
+const github = __importStar(__nccwpck_require__(93228));
+const fs = __importStar(__nccwpck_require__(79896));
+const path = __importStar(__nccwpck_require__(16928));
+// workflowFile is the running workflow's path in the repository, from GITHUB_WORKFLOW_REF
+// ("owner/repo/.github/workflows/ci.yml@refs/pull/1/merge").
+function workflowFile() {
+    return /^[^/]+\/[^/]+\/(.+?)@/.exec(process.env.GITHUB_WORKFLOW_REF || '')?.[1];
+}
+// hasPushTrigger looks for `push` under `on:` without a YAML parser: the inline forms
+// (`on: push`, `on: [push, pull_request]`) and a `push:` key. Comments are ignored. It only has to
+// be right when it says false, so a workflow it cannot read is left undefined by the caller.
+function hasPushTrigger(workflow) {
+    const text = workflow.replace(/(^|\s)#.*$/gm, '');
+    return /^\s*on\s*:\s*(\[[^\]]*)?\bpush\b/m.test(text) || /^\s+push\s*:/m.test(text);
+}
+async function earlierDefaultBranchRun(token, file, branch) {
+    try {
+        const octokit = github.getOctokit(token);
+        const res = await octokit.rest.actions?.listWorkflowRuns({
+            ...github.context.repo,
+            workflow_id: path.basename(file),
+            branch,
+            event: 'push',
+            status: 'success',
+            per_page: 1,
+        });
+        return res ? res.data.total_count > 0 : undefined;
+    }
+    catch (e) {
+        // Listing runs needs `actions: read`, which a workflow with its own permissions block lacks.
+        core.debug(`Could not list earlier runs of ${file}: ${e}`);
+        return undefined;
+    }
+}
+async function firstRunFacts(token, branch) {
+    const file = workflowFile();
+    if (!file)
+        return { earlierRun: undefined, pushTrigger: undefined };
+    let pushTrigger;
+    try {
+        const root = path.resolve(process.env.GITHUB_WORKSPACE || process.cwd());
+        pushTrigger = hasPushTrigger(fs.readFileSync(path.join(root, file), 'utf8'));
+    }
+    catch {
+        // Not checked out, or a reusable workflow: say nothing about the trigger.
+    }
+    return { earlierRun: token ? await earlierDefaultBranchRun(token, file, branch) : undefined, pushTrigger };
+}
+
+
+/***/ },
+
 /***/ 98155
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -50689,7 +50799,10 @@ exports.en = {
     baselineChangedNote: '> **This pull request changes `{baselinePath}`.** It is compared against the base branch\'s copy; the new baseline applies once it is merged.',
     baselineAddedNote: '> **This pull request adds `{baselinePath}`.** A baseline added by a pull request is not used until it is merged.',
     baselineOtherCommitNote: '> **Baseline from another commit:** nothing was cached for {target}, so this compares against the newest cached baseline (`{cachedSha}`). Changes made between the two commits show up in the deltas too.',
-    baselineNoBaselineNote: '> **No baseline found** (no `{baselinePath}` and nothing cached from the base branch), so every function is shown as 🆕 NEW. A baseline is saved when this workflow runs on the default branch.',
+    baselineFirstRunNote: '> **Welcome to Budget Gate.** This is the first report, so there is nothing to compare against yet and every function is shown as 🆕 NEW. That is expected, and the check passes.\n>\n> A baseline is saved when this workflow runs on a push to `{branch}`: merge a pull request or push there, and later pull requests are compared against it.',
+    baselineNoPushNote: '\n>\n> **This workflow does not run on pushes to `{branch}`**, so no baseline would be saved. Add this to its `on:` block:\n>\n> ```yaml\n> push:\n>   branches: [{branch}]\n> ```',
+    baselineUnknownCacheNote: '\n>\n> If this is not your first run, GitHub may have removed the cached baseline (it deletes caches unused for 7 days); the next push to `{branch}` saves a new one.',
+    baselineLostNote: '> **The baseline was lost.** A run on `{branch}` succeeded before, so a baseline was saved, but GitHub no longer has it (it deletes caches unused for 7 days, or it was cleared). Every function is shown as 🆕 NEW this time and the check passes. The next push to `{branch}` saves a new baseline.',
     baselineMetaLine: 'Baseline commit: `{commit}`, age: {ageText}.',
     baselineStaleHint: ' Hint: run the workflow on default-branch pushes to refresh the baseline.',
     overrideAcceptedNote: '\n\n> Accepted via label `{label}`{by}{at}.',
@@ -50742,7 +50855,10 @@ exports.es = {
     baselineChangedNote: '> **Este pull request modifica `{baselinePath}`.** Se compara con la copia de la rama base; la nueva línea base se aplicará cuando se fusione.',
     baselineAddedNote: '> **Este pull request añade `{baselinePath}`.** Una línea base añadida por un pull request no se utiliza hasta que se fusione.',
     baselineOtherCommitNote: '> **Línea base de otro commit:** no había caché para {target}, por lo que se compara con la línea base en caché más reciente (`{cachedSha}`). Los cambios entre ambos commits también aparecen en las diferencias.',
-    baselineNoBaselineNote: '> **No se encontró línea base** (ni `{baselinePath}` ni caché de la rama base), por lo que cada función se muestra como 🆕 NEW. Se guarda una línea base cuando este flujo se ejecuta en la rama principal.',
+    baselineFirstRunNote: '> **Te damos la bienvenida a Budget Gate.** Este es el primer informe, así que aún no hay nada con qué comparar y cada función se muestra como 🆕 NEW. Es lo esperado, y la comprobación pasa.\n>\n> La línea base se guarda cuando este flujo se ejecuta en un push a `{branch}`: fusiona un pull request o haz push ahí, y los siguientes pull requests se compararán con ella.',
+    baselineNoPushNote: '\n>\n> **Este flujo no se ejecuta en pushes a `{branch}`**, por lo que no se guardaría ninguna línea base. Añade esto a su bloque `on:`:\n>\n> ```yaml\n> push:\n>   branches: [{branch}]\n> ```',
+    baselineUnknownCacheNote: '\n>\n> Si no es tu primera ejecución, puede que GitHub haya eliminado la línea base en caché (borra las cachés sin uso durante 7 días); el siguiente push a `{branch}` guarda una nueva.',
+    baselineLostNote: '> **Se perdió la línea base.** Una ejecución en `{branch}` terminó bien antes, así que se guardó una línea base, pero GitHub ya no la tiene (borra las cachés sin uso durante 7 días, o se limpió). Cada función se muestra como 🆕 NEW esta vez y la comprobación pasa. El siguiente push a `{branch}` guarda una nueva línea base.',
     baselineMetaLine: 'Commit de línea base: `{commit}`, antigüedad: {ageText}.',
     baselineStaleHint: ' Sugerencia: ejecuta el flujo en la rama principal para actualizar la línea base.',
     overrideAcceptedNote: '\n\n> Aceptado mediante la etiqueta `{label}`{by}{at}.',
