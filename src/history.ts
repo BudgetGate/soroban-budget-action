@@ -8,7 +8,14 @@ export const BADGE_FILE = 'badge.json';
 export const TREND_FILE = 'trend.svg';
 
 // The history file the dashboard reads: {"snapshots": [...]} with the oldest snapshot first.
+// An optional "tags" object next to the list records which commit a tag points to (#205);
+// readers that only look at "snapshots" ignore it.
 export const HISTORY_FILE = 'history.json';
+export interface HistoryTag {
+  commit: string;
+  measured: boolean;
+}
+export type HistoryTags = Record<string, HistoryTag>;
 // Older snapshots are dropped so the file stays small enough to fetch from a browser.
 export const HISTORY_LIMIT = 200;
 export const HISTORY_MAX_LIMIT = 2000;
@@ -62,23 +69,41 @@ export interface HistoryWriteOptions {
   execute?: boolean;
   historyFile?: string;
   limit?: number;
+  // A tag to add, move or delete in the "tags" object (#205).
+  tag?: { name: string; commit: string; deleted?: boolean };
 }
 
-export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions | string | number = {}): Promise<void> {
-  const opts: HistoryWriteOptions = typeof options === 'string' ? { historyFile: options } : typeof options === 'number' ? { limit: options } : options;
-  const targetFile = validateHistoryFile(opts.historyFile || HISTORY_FILE);
-  const snapshot: unknown = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
-  // Two default-branch runs can write at once. The loser's write is rejected (409 for a stale
-  // file sha, 422 for a branch that now exists), so it reads the history again and retries.
+// Two runs can write the history at once. The loser's write is rejected (409 for a stale file
+// sha, 422 for a branch that now exists), so it reads the history again and retries.
+async function withHistoryRetry(targetFile: string, branch: string, write: () => Promise<void>): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
-      await writeHistory(token, branch, snapshot, { ...opts, historyFile: targetFile });
+      await write();
       return;
     } catch (e) {
       if (!isWriteConflict(e) || attempt >= HISTORY_WRITE_ATTEMPTS) throw e;
       core.info(`${targetFile} on ${branch} changed while it was being updated; retrying (attempt ${attempt + 1} of ${HISTORY_WRITE_ATTEMPTS}).`);
     }
   }
+}
+
+export async function appendToHistory(token: string, branch: string, snapshotPath: string, options: HistoryWriteOptions | string | number = {}): Promise<void> {
+  const opts: HistoryWriteOptions = typeof options === 'string' ? { historyFile: options } : typeof options === 'number' ? { limit: options } : options;
+  const targetFile = validateHistoryFile(opts.historyFile || HISTORY_FILE);
+  const snapshot: unknown = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+  await withHistoryRetry(targetFile, branch, () => writeHistory(token, branch, snapshot, { ...opts, historyFile: targetFile }));
+}
+
+// recordHistoryTag records, moves or deletes a tag in the history file on a tag push (#205). It
+// uses the same retry as appendToHistory, so a concurrent write does not lose the tag.
+export async function recordHistoryTag(
+  token: string,
+  branch: string,
+  tag: { name: string; commit: string; deleted?: boolean },
+  options: { historyFile?: string; limit?: number } = {},
+): Promise<void> {
+  const targetFile = validateHistoryFile(options.historyFile || HISTORY_FILE);
+  await withHistoryRetry(targetFile, branch, () => writeHistory(token, branch, undefined, { ...options, historyFile: targetFile, tag }));
 }
 
 const HISTORY_WRITE_ATTEMPTS = 3;
@@ -105,8 +130,9 @@ function isWriteConflict(e: unknown): boolean {
 // Indentation roughly doubled the file, which every dashboard visit downloads, while one line per
 // snapshot keeps a Git diff of the branch readable: a write adds a line (and drops the first once
 // HISTORY_LIMIT is reached). It is the same JSON value, so readers need no change.
-export function serializeHistory(snapshots: unknown[]): string {
-  return `{"snapshots":[\n${snapshots.map((s) => JSON.stringify(s)).join(',\n')}\n]}\n`;
+export function serializeHistory(snapshots: unknown[], tags: HistoryTags = {}): string {
+  const tagPart = Object.keys(tags).length ? `,"tags":${JSON.stringify(tags)}` : '';
+  return `{"snapshots":[\n${snapshots.map((s) => JSON.stringify(s)).join(',\n')}\n]${tagPart}}\n`;
 }
 
 // checkedHistory parses an existing history file and checks it before it is extended (#199). A
@@ -114,6 +140,11 @@ export function serializeHistory(snapshots: unknown[]): string {
 // only needs the shape of a snapshot (an object with schema_version and a functions array): the
 // history keeps what earlier runs recorded, including entries older checks let through.
 export function checkedHistory(text: string, branch: string, file: string = HISTORY_FILE): unknown[] {
+  return checkedHistoryFile(text, branch, file).snapshots;
+}
+
+// checkedHistoryFile reads the snapshots and the optional tags of a history file.
+export function checkedHistoryFile(text: string, branch: string, file: string = HISTORY_FILE): { snapshots: unknown[]; tags: HistoryTags } {
   const repair = `Repair it in a commit on ${branch} (it must stay {"snapshots": [...]}, oldest first), or delete it to start a new history; until then nothing is added.`;
   let parsed: unknown;
   try {
@@ -133,14 +164,31 @@ export function checkedHistory(text: string, branch: string, file: string = HIST
       throw new Error(`${file} on ${branch} has an entry that is not a snapshot (snapshots[${i}] needs schema_version and a functions array), so it is not overwritten. ${repair}`);
     }
   });
-  return list;
+  const rawTags = typeof parsed === 'object' && parsed !== null ? (parsed as { tags?: unknown }).tags : undefined;
+  const tags: HistoryTags = {};
+  if (rawTags !== undefined) {
+    if (typeof rawTags !== 'object' || rawTags === null || Array.isArray(rawTags)) {
+      throw new Error(`${file} on ${branch} has a "tags" value that is not an object, so it is not overwritten. ${repair}`);
+    }
+    for (const [name, value] of Object.entries(rawTags as Record<string, unknown>)) {
+      const ok = typeof value === 'object' && value !== null && !Array.isArray(value)
+        && typeof (value as { commit?: unknown }).commit === 'string'
+        && typeof (value as { measured?: unknown }).measured === 'boolean';
+      if (!ok) {
+        throw new Error(`${file} on ${branch} has an invalid tag entry for ${name} (tags need commit and measured), so it is not overwritten. ${repair}`);
+      }
+      tags[name] = { commit: (value as HistoryTag).commit, measured: (value as HistoryTag).measured };
+    }
+  }
+  return { snapshots: list, tags };
 }
 
 type Octokit = ReturnType<typeof github.getOctokit>;
 
-// readHistory returns the checked snapshots in a history file on the branch (checkedHistory), or
-// undefined when the branch or the file does not exist. A file that is not a history throws.
-async function readHistory(octokit: Octokit, branch: string, file: string): Promise<unknown[] | undefined> {
+// readHistory returns the checked snapshots and tags in a history file on the branch
+// (checkedHistoryFile), or undefined when the branch or the file does not exist. A file that is
+// not a history throws.
+async function readHistory(octokit: Octokit, branch: string, file: string): Promise<{ snapshots: unknown[]; tags: HistoryTags } | undefined> {
   const { owner, repo } = github.context.repo;
   let existing;
   try {
@@ -161,19 +209,19 @@ async function readHistory(octokit: Octokit, branch: string, file: string): Prom
     const blob = await octokit.rest.git.getBlob({ owner, repo, file_sha: existing.data.sha });
     encoded = blob.data.content;
   }
-  return checkedHistory(Buffer.from(encoded, 'base64').toString('utf8'), branch, file);
+  return checkedHistoryFile(Buffer.from(encoded, 'base64').toString('utf8'), branch, file);
 }
 
 // readHistorySnapshots returns the snapshots on the history branch, oldest first, or undefined
 // when the branch or the file does not exist (#61: a baseline when the cache has none).
 export async function readHistorySnapshots(token: string, branch: string, file: string = HISTORY_FILE): Promise<unknown[] | undefined> {
-  return readHistory(github.getOctokit(token), branch, validateHistoryFile(file));
+  return (await readHistory(github.getOctokit(token), branch, validateHistoryFile(file)))?.snapshots;
 }
 
 // writeHistory writes history.json, and the optional badge.json and trend.svg, in one commit.
 // If the branch moves before the ref update, the whole write is retried from the new head, so
 // the files never disagree about which snapshot they describe.
-async function writeHistory(token: string, branch: string, snapshot: unknown, options: HistoryWriteOptions = {}): Promise<void> {
+async function writeHistory(token: string, branch: string, snapshot: unknown | undefined, options: HistoryWriteOptions = {}): Promise<void> {
   const historyFile = options.historyFile || HISTORY_FILE;
   const limit = options.limit ?? HISTORY_LIMIT;
   const badgeContent = options.badge ? badgeJson(options.hasRegression === true, options.execute === true) : undefined;
@@ -195,24 +243,44 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
   }
 
   let snapshots: unknown[] = [];
+  let tags: HistoryTags = {};
   if (branchExists) {
     // A missing file is an empty history; a file that is not a history throws (readHistory).
-    snapshots = (await readHistory(octokit, branch, historyFile)) ?? [];
+    const existing = await readHistory(octokit, branch, historyFile);
+    snapshots = existing?.snapshots ?? [];
+    tags = existing?.tags ?? {};
   }
 
-  // A re-run of a default-branch run measures the same commit again (#75). Its snapshot replaces
-  // the trailing entry for that commit, so one commit is never charted twice. Only the last entry is
-  // compared, and a snapshot without a commit (--new mode, schema 1.0) is always appended.
-  const sha = commitShaOf(snapshot);
-  const replaces = sha !== '' && snapshots.length > 0 && commitShaOf(snapshots[snapshots.length - 1]) === sha;
-  const combined = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot];
-  const dropped = Math.max(0, combined.length - limit);
-  snapshots = combined.slice(-limit);
-  const droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
+  let replaces = false;
+  let sha = '';
+  let droppedNote = '';
+  if (snapshot !== undefined) {
+    // A re-run of a default-branch run measures the same commit again (#75). Its snapshot replaces
+    // the trailing entry for that commit, so one commit is never charted twice. Only the last entry is
+    // compared, and a snapshot without a commit (--new mode, schema 1.0) is always appended.
+    sha = commitShaOf(snapshot);
+    replaces = sha !== '' && snapshots.length > 0 && commitShaOf(snapshots[snapshots.length - 1]) === sha;
+    const combined = replaces ? [...snapshots.slice(0, -1), snapshot] : [...snapshots, snapshot];
+    const dropped = Math.max(0, combined.length - limit);
+    snapshots = combined.slice(-limit);
+    droppedNote = dropped > 0 ? ` (dropped ${dropped} older ${dropped === 1 ? 'snapshot' : 'snapshots'})` : '';
+  }
+
+  // Tags (#205): a tag on a commit that has a snapshot is marked measured; a tag on a commit that
+  // was never measured is stored as such. Pushing the tag again moves it; a deleted tag is removed.
+  const tag = options.tag;
+  if (tag) {
+    if (tag.deleted) {
+      delete tags[tag.name];
+    } else {
+      const measured = snapshots.some((s) => commitShaOf(s) === tag.commit);
+      tags[tag.name] = { commit: tag.commit, measured };
+    }
+  }
   // Every write rewrites the whole file, so an indented file from an older version is converted
   // here, from the snapshots just read; a concurrent write is retried by appendToHistory.
   const treeEntries: any[] = [
-    { path: historyFile, mode: '100644', type: 'blob', content: serializeHistory(snapshots) },
+    { path: historyFile, mode: '100644', type: 'blob', content: serializeHistory(snapshots, tags) },
   ];
   if (writeBadge && badgeContent) {
     treeEntries.push({ path: BADGE_FILE, mode: '100644', type: 'blob', content: `${JSON.stringify(badgeContent, null, 2)}\n` });
@@ -237,9 +305,15 @@ async function writeHistory(token: string, branch: string, snapshot: unknown, op
 
   if (branchExists) {
     await octokit.rest.git.updateRef({ owner, repo, ref: `heads/${branch}`, sha: commit.data.sha, force: false });
-    core.info(replaces
-      ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${historyFile} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
-      : `Added the snapshot to ${historyFile} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
+    if (snapshot === undefined && tag) {
+      core.info(tag.deleted
+        ? `Removed tag ${tag.name} from ${historyFile} on ${branch} (${snapshots.length} snapshots).`
+        : `Recorded tag ${tag.name} at ${tag.commit.substring(0, 7)} (${tags[tag.name]?.measured ? 'measured' : 'never measured'}) in ${historyFile} on ${branch} (${snapshots.length} snapshots).`);
+    } else {
+      core.info(replaces
+        ? `Replaced the snapshot for ${sha.substring(0, 7)} in ${historyFile} on ${branch}, measured again by a re-run (${snapshots.length} snapshots)${droppedNote}.`
+        : `Added the snapshot to ${historyFile} on ${branch} (${snapshots.length} snapshots)${droppedNote}.`);
+    }
     if (writeBadge) core.info(`Updated ${BADGE_FILE} on ${branch}.`);
     if (options.trend) core.info(`Updated ${TREND_FILE} on ${branch}.`);
   } else {

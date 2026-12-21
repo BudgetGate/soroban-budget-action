@@ -1,0 +1,19 @@
+{
+  "schema_version": "2.0",
+  "network": "testnet",
+  "generated_at": "2026-12-21T00:00:00Z",
+  "commit_sha": "",
+  "functions": [
+    {
+      "name": "transfer",
+      "fixture_id": "transfer",
+      "cpu_instructions": 218663,
+      "memory_bytes": 51585,
+      "read_bytes": 144,
+      "write_bytes": 368,
+      "read_entries": 0,
+      "write_entries": 0,
+      "pct_of_network_cap": 0.05
+    }
+  ]
+}

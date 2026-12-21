@@ -10,7 +10,7 @@ import { formatMessage, resolveLanguage } from './i18n';
 import { rejectPullRequestFile, trackedPath } from './committed-files';
 import { coreArgs, THRESHOLD_INPUTS } from './core-args';
 import { downloadCore } from './core-binary';
-import { appendToHistory, canWriteHistory, HISTORY_FILE, parseHistoryLimit, validateHistoryFile } from './history';
+import { appendToHistory, canWriteHistory, HISTORY_FILE, parseHistoryLimit, recordHistoryTag, validateHistoryFile } from './history';
 import { checkSnapshotFile, countFunctions, FEWER_FUNCTIONS_SHARE } from './snapshot';
 import { functionChangesNote } from './function-changes';
 import { reportDir, writeReportFile as writeReportOutput } from './report-file';
@@ -38,6 +38,20 @@ async function writeSummary(text: string): Promise<void> {
   } catch (e) {
     core.warning(`Could not write the job summary: ${e}`);
   }
+}
+
+// tagPush returns the tag a push event is for (#205): its name, the commit it points to (or
+// pointed to, when deleted) and whether the event deleted it. undefined for any other event.
+function tagPush(): { name: string; commit: string; deleted: boolean } | undefined {
+  if ((github.context.eventName || 'push') !== 'push') return undefined;
+  const ref = github.context.ref || '';
+  if (!ref.startsWith('refs/tags/')) return undefined;
+  const payload = github.context.payload as { deleted?: unknown; before?: unknown; after?: unknown };
+  const deleted = payload.deleted === true;
+  const before = typeof payload.before === 'string' ? payload.before : '';
+  const after = typeof payload.after === 'string' ? payload.after : '';
+  const commit = deleted ? before : after || github.context.sha || '';
+  return { name: ref.slice('refs/tags/'.length), commit, deleted };
 }
 
 // isDefaultBranchPush is true for a push to the repository's default branch.
@@ -581,6 +595,18 @@ export async function run(): Promise<void> {
       throw new Error('execute needs fixture-path: core only submits calls it measured from a fixture.');
     }
     validateInputs({ binaryVersion, binaryPath, fixturePath, newPath, rpcUrl, baselinePath });
+
+    // A tag push notes the tag and its commit in the history file, outside the snapshots list
+    // (#205). It runs before core so a tag on a commit that core does not measure is still
+    // recorded. A failure is a warning, like every other history write.
+    const tag = tagPush();
+    if (tag && historyBranch && token) {
+      try {
+        await recordHistoryTag(token, historyBranch, tag, { historyFile, limit: historyLimit });
+      } catch (e) {
+        warnPermission(e, `${tag.deleted ? 'remove' : 'record'} tag ${tag.name} in ${historyFile} on ${historyBranch}`, 'history', token, features);
+      }
+    }
 
     if (skip) {
       statusDisabled = true;

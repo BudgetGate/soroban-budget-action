@@ -241,15 +241,21 @@ describe('action.yml', () => {
     // Empty on purpose means "use binary-path or ./budget-core", so a workflow can turn the download off.
     'binary-version': 'an empty value turns the download off',
   };
+  // Inputs with no default in action.yml: the code applies these itself, and the generated
+  // description says so (#210).
+  const README_ONLY_DEFAULTS: Record<string, string> = {
+    'new-path': 'new.json',
+    'binary-path': './budget-core',
+  };
 
   it('behaves the same with an input left empty as with its documented default', async () => {
     const readmeInputs = readmeTable('Input');
     const defaults = new Map<string, string>();
     for (const [name, declared] of inputs) {
-      const value = declared.default ?? readmeInputs.get(name)?.default;
+      const value = declared.default ?? README_ONLY_DEFAULTS[name] ?? readmeInputs.get(name)?.default;
       if (value !== undefined && !(name in RUNNER_ONLY)) defaults.set(name, value);
     }
-    // The defaults the code applies itself (new-path, binary-path) are only in the README.
+    // The defaults the code applies itself (new-path, binary-path) are in README_ONLY_DEFAULTS.
     expect([...defaults.keys()]).toEqual(expect.arrayContaining(['baseline-path', 'new-path', 'binary-path', 'comment', 'save-on', 'execute']));
     const problems: string[] = [];
     for (const [name, value] of defaults) {
