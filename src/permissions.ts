@@ -15,6 +15,8 @@ export const PERMISSIONS = {
   check: { feature: '`check-name`', permission: 'checks: write' },
   issue: { feature: '`issue-on-regression`', permission: 'issues: write' },
   history: { feature: '`history-branch`', permission: 'contents: write' },
+  cache: { feature: '`baseline-cache-keep`', permission: 'actions: write' },
+  status: { feature: '`status-context`', permission: 'statuses: write' },
 } as const satisfies Record<string, PermissionNeed>;
 
 export type Feature = keyof typeof PERMISSIONS;
@@ -68,6 +70,8 @@ const FINE_GRAINED: Record<string, string> = {
   'pull-requests': 'Pull requests',
   'checks': 'Checks',
   'issues': 'Issues',
+  'actions': 'Actions',
+  'statuses': 'Commit statuses',
 };
 
 // permissionMessage explains a failed write. A 403 says exactly which permission is missing, for
