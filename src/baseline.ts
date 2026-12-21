@@ -19,6 +19,23 @@ export const BASELINE_CACHE_PATH = '.budgetgate/baseline.json';
 // never restore entries saved elsewhere. It changes nothing on Linux and macOS.
 const CROSS_OS_CACHE = true;
 export const BASELINE_CACHE_PREFIX = 'budgetgate-baseline-';
+// Upper bound for baseline-cache-keep, so one typo cannot ask for an unbounded list.
+export const BASELINE_CACHE_KEEP_MAX = 1000;
+
+// parseBaselineCacheKeep reads baseline-cache-keep (#204): empty turns cleanup off, otherwise a
+// whole number from 1 to BASELINE_CACHE_KEEP_MAX. Anything else fails the run.
+export function parseBaselineCacheKeep(value: string): number | undefined {
+  const trimmed = (value || '').trim();
+  if (trimmed === '') return undefined;
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`baseline-cache-keep must be a whole number from 1 to ${BASELINE_CACHE_KEEP_MAX}, not ${JSON.stringify(value)}`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > BASELINE_CACHE_KEEP_MAX) {
+    throw new Error(`baseline-cache-keep must be a whole number from 1 to ${BASELINE_CACHE_KEEP_MAX}, not ${JSON.stringify(value)}`);
+  }
+  return parsed;
+}
 
 // measurementScope names one measurement (#65): its fixture-path, else the snapshot it compares
 // (new-path, default new.json). Two Budget Gate steps in one workflow measure different files, so
@@ -343,8 +360,9 @@ async function firstRunNote(token: string, language: string | undefined): Promis
   );
 }
 
-// saveBaseline caches the snapshot that was just compared as the baseline for this commit.
-export async function saveBaseline(snapshotPath: string, scope: string): Promise<void> {
+// saveBaseline caches the snapshot that was just compared as the baseline for this commit. It
+// returns the key saved, or undefined when the save failed.
+export async function saveBaseline(snapshotPath: string, scope: string): Promise<string | undefined> {
   try {
     if (path.resolve(snapshotPath) !== path.resolve(BASELINE_CACHE_PATH)) {
       fs.mkdirSync(path.dirname(BASELINE_CACHE_PATH), { recursive: true });
@@ -353,9 +371,44 @@ export async function saveBaseline(snapshotPath: string, scope: string): Promise
     const key = `${baselineCachePrefix(scope)}${github.context.sha}`;
     const cacheId = await cache.saveCache([BASELINE_CACHE_PATH], key, undefined, CROSS_OS_CACHE);
     core.info(`Saved baseline to cache entry ${key} (id ${cacheId}).`);
+    return key;
   } catch (e) {
     core.warning(`Failed to save baseline cache: ${e}`);
+    return undefined;
   }
+}
+
+// cleanupBaselineCache keeps the newest `keep` cache entries of this measurement and deletes the
+// older ones after a successful save (#204). Only keys that start with this measurement's prefix
+// are deleted, so another measurement's baselines and the build cache are never touched. A missing
+// actions: write permission throws, and the caller reports it as a warning.
+export async function cleanupBaselineCache(token: string, scope: string, keep: number): Promise<number> {
+  const octokit = github.getOctokit(token);
+  const { owner, repo } = github.context.repo;
+  const prefix = baselineCachePrefix(scope);
+  type Entry = { id: number; key: string; last_accessed_at?: string; created_at?: string };
+  const entries: Entry[] = [];
+  for (let page = 1; page <= 100; page++) {
+    const res = await octokit.rest.actions.getActionsCacheList({ owner, repo, key: prefix, per_page: 100, page });
+    const list = (res.data?.actions_caches ?? []) as Array<{ id?: unknown; key?: unknown; last_accessed_at?: string; created_at?: string }>;
+    for (const item of list) {
+      if (typeof item.id === 'number' && typeof item.key === 'string' && item.key.startsWith(prefix)) {
+        entries.push({ id: item.id, key: item.key, last_accessed_at: item.last_accessed_at, created_at: item.created_at });
+      }
+    }
+    if (list.length < 100) break;
+  }
+  const newestFirst = entries.sort((a, b) => {
+    const ta = Date.parse(a.last_accessed_at || a.created_at || '') || 0;
+    const tb = Date.parse(b.last_accessed_at || b.created_at || '') || 0;
+    return tb !== ta ? tb - ta : b.id - a.id;
+  });
+  const old = newestFirst.slice(keep);
+  for (const entry of old) {
+    await octokit.rest.actions.deleteActionsCacheById({ owner, repo, cache_id: entry.id });
+  }
+  core.info(`Deleted ${old.length} old baseline cache ${old.length === 1 ? 'entry' : 'entries'}; kept the newest ${Math.min(keep, newestFirst.length)} for this measurement.`);
+  return old.length;
 }
 
 // resolveReleaseBaseline downloads a snapshot attached to a release and uses it as the baseline.

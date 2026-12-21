@@ -113,6 +113,8 @@ jobs:
 - **Accepting a regression (optional):** set `override-label: budget-approved`. A pull request carrying that label passes even with a regression; the comment and summary still show it and name who added the label and when. Only someone with write permission or above should add it (checked via `repos.getCollaboratorPermissionLevel`), and the `labeled` event re-runs the check.
 - **History for the dashboard (optional):** set `history-branch: budgetgate-history` and grant `contents: write`. Each default-branch push then appends its snapshot to `history.json` on that branch, creating the branch (with no shared history) on the first run and keeping the last 200 snapshots. Point the [dashboard](https://budgetgate-dashboard.vercel.app/) at `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/history.json`. Public repositories only: the dashboard reads the file without a token. A failure to write the history is a warning, not a failed step.
 - **Status badge (optional):** set `badge: true` with `history-branch`. It writes `badge.json` in the Shields.io endpoint format, so the README can show `![Budget Gate](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/badge.json)`. The history, badge and trend files are written in one commit, with the same retry on conflicts as `history.json`.
+- **Cache cleanup (optional):** set `baseline-cache-keep: 10` to keep the newest 10 baselines of each measurement in the Actions cache and delete older entries after each successful save. Only keys that start with that measurement's prefix are deleted; build cache entries are never touched. Entries are small (about 10–60 KB for a typical snapshot), so the main gain is keeping the number of entries low; a missing `actions: write` permission is a warning.
+- **Commit status (optional):** set `status-context: budget-gate` to write a commit status that outside bots and deployment tools can read. A pass is `success`, a regression is `failure`, a failed run is `error`; the description gives the result and the number of functions measured, and the link opens the workflow run. It is off by default; a missing `statuses: write` permission is a warning.
 - **Trend chart (optional):** set `trend-chart: true` with `history-branch`. It writes `trend.svg` with the CPU instructions of each function over the last measurements, readable in light and dark mode; gaps where a function was absent stay gaps. Embed it with `![Budget Gate trend](https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/trend.svg)`.
 - **Build provenance verification (optional):** set `verify-attestation: true` with `binary-version`. Before the binary runs, the Action runs `gh attestation verify` against the `BudgetGate/soroban-budget-core` repository to check which workflow built the downloaded or cached file. The checksum proves the file matches the release's `SHA256SUMS`; the attestation proves the release workflow produced it. The GitHub CLI is present on GitHub-hosted runners. A failed verification, a release without an attestation, or a runner without `gh` stops the run with an error instead of skipping the check. The token is passed to `gh` through its environment, never on the command line or in the log.
 - **Cost in time and quota:** a typical run takes about a minute (CLI install, build, deploy, measure; [54-65 s for three contracts in the test repository](https://github.com/BudgetGate/budgetgate-action-test/actions/runs/40932371005), most of it testnet deploys). It uses one Actions runner minute per run, plus GitHub API calls for comments and cache; the history write is one commit. Cache storage counts against the repository quota.
@@ -152,6 +154,8 @@ jobs:
 | `combine-parts` | No | — | A folder with the part files of several jobs. The step runs no core and writes one comment and one job summary. |
 | `expected-parts` | No | — | With `combine-parts`: comma-separated part names that must be there. A part without a file is shown as missing. |
 | `history-branch` | No | — (off) | Branch that keeps `history.json` for the dashboard, e.g. `budgetgate-history`. Needs `contents: write`. |
+| `baseline-cache-keep` | No | — (off) | Keep this many newest cached baselines for each measurement and delete older entries after a successful save. Only keys with this measurement's prefix are deleted. A missing `actions: write` permission is a warning. Whole number from 1 to 1000. |
+| `status-context` | No | — (off) | Commit status context name. When set, writes a status on the measured commit: `success` for a pass, `failure` for a regression and `error` for a failed run. The description gives the result and the number of functions measured, and the link opens the workflow run. Needs `statuses: write`; a missing permission is a warning. |
 | `working-directory` | No | — | Directory to run the Action in. Relative paths in the other inputs are resolved against it. |
 | `save-on` | No | `push` | Comma-separated events that may save a baseline: `push`, `schedule`, `workflow_dispatch`. |
 | `baseline-branches` | No | — (the default branch) | Comma-separated branch names or glob patterns that save and use baselines. |
@@ -260,6 +264,8 @@ Each feature needs one permission of the workflow token. At the start of a run t
 | `check-name` | `checks: write` |
 | `issue-on-regression` | `issues: write` |
 | `history-branch` | `contents: write` |
+| `baseline-cache-keep` | `actions: write` |
+| `status-context` | `statuses: write` |
 <!-- /permissions-table -->
 
 - **Pull requests from forks** get a read-only token from GitHub. The Action sees this from the event, does not try to comment, label or create a check run, and says the report is in the job summary.
@@ -372,6 +378,12 @@ Keep it as an artifact, for example to look at a pull request's numbers after th
 Compare two branches by hand: download the artifacts of two runs, say `main.json` and `feature.json`, and run core on them with `budget-core --baseline main.json --new feature.json`. It prints the same table as the comment and exits `1` on a regression.
 
 Open it in the [dashboard](https://budgetgate-dashboard.vercel.app/): it reads a single snapshot as well as a history, from a URL. Serve the downloaded file over `http://localhost` (for example `npx http-server --cors` in its folder) and enter that URL as the data source.
+
+### Measuring on more than one network
+
+[`examples/multi-network.yml`](examples/multi-network.yml) keeps testnet and mainnet measurements apart in one workflow. Testnet runs on each pull request and push to `main`, measuring the contracts each commit deploys. Mainnet runs on a schedule (and by hand), measuring read-only calls on a contract already deployed there. Each network has its own fixture path, cache scope, `history-file` (`budget/testnet/history.json` and `budget/mainnet/history.json`) and `comment-id`, so their baselines, comments and histories never mix.
+
+Mainnet numbers show how the same read-only calls cost on mainnet today, including gas limits and protocol changes that reach mainnet only later. They do **not** compare with testnet numbers: the networks are not comparable, and a mainnet snapshot cannot be used as a testnet baseline. This workflow cannot deploy contracts to mainnet; it only simulates read-only calls. The mainnet job never sets `execute` and has no signing key in its environment, so no step can submit a transaction to mainnet.
 
 ## Examples
 

@@ -1,0 +1,78 @@
+name: Budget Gate (testnet and mainnet)
+
+# Two measurements kept apart: testnet builds and deploys each commit's contracts, while mainnet
+# simulates read-only calls on a contract already deployed there on a schedule. Mainnet numbers
+# show cost on mainnet today; they are not comparable with testnet numbers and cannot be used as
+# a testnet baseline. No step in this workflow can submit a transaction to mainnet: the mainnet
+# job never sets execute and has no signing key in its environment.
+on:
+  pull_request:
+    branches: [ "main" ]
+  push:
+    branches: [ "main" ]
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  testnet:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: contracts-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: stellar/stellar-cli@c0f4d0da891bbf214c08b8c5035ae6db80e9a3bd # v28.1.0
+        with:
+          version: 28.1.0
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      # Copy examples/build-fixture.sh to budget/build-fixture.sh and point budget/testnet/config.sh
+      # at it: it sets CONTRACTS, CALLS and OUT=budget/testnet/fixture.json. The script deploys to
+      # testnet with a throwaway friendbot-funded key and writes the fixture for this commit.
+      - name: Deploy this commit's contracts to testnet and write the fixture
+        run: budget/build-fixture.sh
+        env:
+          CONFIG_FILE: budget/testnet/config.sh
+      - name: Run Budget Gate on testnet
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/testnet/fixture.json
+          baseline-path: budget/testnet/baseline.json
+          binary-version: '0.2.8'
+          history-branch: budgetgate-history
+          history-file: budget/testnet/history.json
+          comment-id: testnet
+
+  mainnet:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # budget/mainnet/fixture.json is a committed fixture of read-only calls (no setup calls,
+      # no deploys) against your contract already deployed on mainnet. commit_sha is not used to
+      # deploy anything here.
+      - name: Run Budget Gate on mainnet (read-only)
+        uses: BudgetGate/soroban-budget-action@v0.2.4
+        with:
+          fixture-path: budget/mainnet/fixture.json
+          baseline-path: budget/mainnet/baseline.json
+          rpc-url: https://mainnet.sorobanrpc.com
+          binary-version: '0.2.8'
+          save-on: schedule,workflow_dispatch
+          history-branch: budgetgate-history
+          history-file: budget/mainnet/history.json
+          comment-id: mainnet
+          # execute is deliberately not set: core only simulates the calls, so no transaction
+          # is submitted to mainnet.
