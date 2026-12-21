@@ -53,6 +53,8 @@ jobs:
           local out code
           out="$(cd "$1" && npm audit --omit=dev --package-lock-only --json)"
           code=$?
+          # The single quotes keep the JavaScript template literal away from the shell.
+          # shellcheck disable=SC2016
           if ! counts="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s).metadata.vulnerabilities;process.stdout.write(`${v.total} (critical ${v.critical}, high ${v.high}, moderate ${v.moderate}, low ${v.low})`)})')"; then
             echo "$2: npm audit did not run (exit code $code)"
             return 2

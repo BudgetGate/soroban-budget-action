@@ -27,7 +27,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # A fixture run writes its snapshot to .budgetgate/snapshot-<scope>.json (one per fixture).
-          snapshot="$(ls .budgetgate/snapshot-*.json 2>/dev/null | head -n 1)"
+          snapshot="$(find .budgetgate -maxdepth 1 -name 'snapshot-*.json' 2>/dev/null | sort | head -n 1)"
           if [ -z "$snapshot" ]; then echo "No new snapshot"; exit 0; fi
           if cmp -s baseline.json "$snapshot"; then
             echo "No change in baseline"; exit 0
